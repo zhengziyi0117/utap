@@ -1,0 +1,71 @@
+{
+  "version": "0.3.0",
+  "targetPackage": "com.bilibili.app.in",
+  "records": 146,
+  "uidCounts": {
+    "10311": 146
+  },
+  "protocolCounts": {
+    "HTTP/2": 142,
+    "HTTP/1.1": 4
+  },
+  "http2Paired": 142,
+  "statusCounts": {
+    "301": 1,
+    "200": 145
+  },
+  "responseBodyBytes": 1643742,
+  "grpcPreviews": 36,
+  "brotliHeaders": 21,
+  "brotliPreviewFailures": 0,
+  "decodingNoteCounts": {
+    "": 146
+  },
+  "paths": [
+    "api.bilibili.com/",
+    "api.bilibili.com/x/internal/gaia-gateway/ExClimbCongLing",
+    "api.bilibili.com/x/pd-proxy/tracker",
+    "api.bilibili.com/x/push/token",
+    "api.bilibili.com/x/report/click/now",
+    "api.bilibili.com/x/vip/gsm/privilege/verify",
+    "api.live.bilibili.com/xlive/app-ucenter/v1/banned/GetShieldKeywordList",
+    "api.live.bilibili.com/xlive/app-ucenter/v1/banned/GetShieldUserList",
+    "app.bilibili.com/x/resource/fingerprint",
+    "app.bilibili.com/x/resource/peak/download",
+    "app.bilibili.com/x/resource/show/skin",
+    "app.bilibili.com/x/resource/show/tab/v2",
+    "app.bilibili.com/x/resource/static",
+    "app.bilibili.com/x/v2/account/myinfo",
+    "app.bilibili.com/x/v2/feed/index",
+    "app.bilibili.com/x/v2/splash/brand/list",
+    "app.bilibili.com/x/v2/splash/event/list2",
+    "broadcast.chat.bilibili.com/bilibili.broadcast.v1.BroadcastTunnel/CreateTunnel",
+    "cm.bilibili.com/cm/api/conversion/mobile/v2",
+    "dataflow.biliapi.com/log/pbmobile/realtime",
+    "dataflow.biliapi.com/log/pbmobile/unrealtime",
+    "global-auni.checktrustworthiness.com/a/daa/report",
+    "grpc.biliapi.net/bilibili.app.coldstart.v1.ColdStart/GetColdStartDeferredData",
+    "grpc.biliapi.net/bilibili.app.dynamic.v1.Dynamic/DynRed",
+    "grpc.biliapi.net/bilibili.app.interface.v1.Search/DefaultWords",
+    "grpc.biliapi.net/bilibili.app.interface.v1.Teenagers/ModeStatus",
+    "grpc.biliapi.net/bilibili.app.resource.v1.Module/List",
+    "grpc.biliapi.net/bilibili.app.show.v1.Popular/Index",
+    "i1.hdslb.com/bfs/fawkes/dd/prod/android_i.zip",
+    "i2.hdslb.com/bfs/archive/0312dfaf6023c971f349649ee724c062568ef274.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/0b8592098340f2954b1d427d5c5134fb6e9b210d.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/0c3562d9c9ce8afdc3c31fff85c5f285c545436f.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/0ffb63aa59c15547ecf25d392299e4bfdfa437d5.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/12dd27b1d8329bd22ab4b9d2033b71a33aeffb88.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/134a750c741c1a990587e61d2094219ddf645109.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/1adc2cf266aacaa3f7a0e877a1db0877eba3ace6.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/22b26572062078052e05de809e2396dd1e56abb0.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/35260d0f083df69635e338df90045201ad7e86b1.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/3a00fdf42c7f72997d5bce97d3dce484ab221a79.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/3d4542c40e09e7b50d61151351fdb526b8c84717.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/3ffb8d928e545f52163e283c3f5a5f14034f5e8c.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/4a46a97bf4567ecd6a25af199b0373b7802a7b29.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/4f7b3dd21f5dbe2251df0df0f17990789ce64d11.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/5562dedf7f7a9ae420f60d64a0ffb9e54bfd3b2b.jpg@720w_540h_85q_!pegasus-android-v2.avif",
+    "i2.hdslb.com/bfs/archive/5aacf4cb9cd5f879c1cff1f27e91f18490c50c3d.jpg@720w_540h_85q_!pegasus-android-v2.avif"
+  ]
+}

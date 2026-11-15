@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <application>
+        <receiver android:name=".RootDiagnosticReceiver" android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

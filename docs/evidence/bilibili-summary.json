@@ -1,0 +1,28 @@
+{
+  "date": "2026-11-15",
+  "app": "bilibili",
+  "packageName": "com.bilibili.app.in",
+  "uid": 10311,
+  "versionName": "6.8.0",
+  "events": 130,
+  "protocols": {
+    "HTTP/2": 128,
+    "TLS": 2
+  },
+  "responses": {
+    "206": 1,
+    "200": 7
+  },
+  "interfaces": [
+    {
+      "method": "POST",
+      "host": "cm.bilibili.com",
+      "path": "/cm/api/conversion/mobile/v2"
+    },
+    {
+      "method": "POST",
+      "host": "api.bilibili.com",
+      "path": "/x/push/token"
+    }
+  ]
+}

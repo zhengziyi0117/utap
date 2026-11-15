@@ -1,0 +1,10 @@
+{
+  "targetPackage": "com.bilibili.app.in",
+  "targetUid": 10311,
+  "selfRequestHttpStatus": 200,
+  "selfRequestCaptured": false,
+  "retainedEventCount": 146,
+  "uidCounts": {
+    "10311": 146
+  }
+}

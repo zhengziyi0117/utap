@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package event;
+option java_package = "dev.netguard.proto";
+option java_outer_classname = "EcaptureProtocol";
+
+option go_package = "./pb";
+
+enum LogType {
+  LOG_TYPE_HEARTBEAT = 0;
+  LOG_TYPE_PROCESS_LOG = 1;
+  LOG_TYPE_EVENT = 2;
+}
+
+enum CaptureFormat {
+  CAPTURE_FORMAT_UNSPECIFIED = 0;
+  CAPTURE_FORMAT_TEXT = 1;
+  CAPTURE_FORMAT_KEYLOG = 2;
+  CAPTURE_FORMAT_PCAPNG = 3;
+}
+
+enum Sensitivity {
+  SENSITIVITY_NORMAL = 0;
+  SENSITIVITY_SENSITIVE = 1;
+}
+
+// Base 消息定义
+message Event {
+  int64 timestamp = 1;
+  string uuid = 2;
+  string src_ip = 3;
+  uint32 src_port = 4;
+  string dst_ip = 5;
+  uint32 dst_port = 6;
+  int64 pid = 7;
+  string pname = 8;
+  uint32 type = 9;
+  uint32 length = 10;
+  bytes payload = 11;
+  CaptureFormat capture_format = 12;
+  Sensitivity sensitivity = 13;
+  string direction = 14;
+  uint32 original_length = 15;
+  string stream_id = 16;
+  uint64 sequence = 17;
+  // Capture-time NUL-separated argv bytes; empty means unavailable.
+  // At most 256 bytes. Complete snapshots end in NUL; truncated ones may not.
+  bytes process_args = 18;
+  bool process_args_truncated = 19;
+  // Non-secret handshake observations from the decryptor; absent stays unknown.
+  map<string, string> tls = 20;
+}
+
+message Heartbeat {
+  int64 timestamp = 1;
+  int64 count = 2;
+  string message = 3;
+}
+
+
+
+message LogEntry {
+  LogType log_type = 1;
+
+  oneof payload {
+    Event event_payload = 2;
+    Heartbeat heartbeat_payload = 3;
+    string run_log = 4;
+  }
+}

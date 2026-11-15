@@ -1,0 +1,49 @@
+package dev.netguard.data
+
+import java.net.IDN
+
+enum class SearchArea(val label: String) { URL("URL / 应用"), HEADERS("请求头 / 响应头"), BODY("正文"), ALL("全部内容") }
+enum class RequestOrder(val label: String) { NEWEST("最新优先"), OLDEST("最早优先"), SIZE("流量最大") }
+data class RequestFilter(
+    val query: String="", val area: SearchArea=SearchArea.URL,
+    val domains: Set<String> = emptySet(), val excluded: Set<String> = emptySet(), val subdomains: Boolean=false,
+    val kinds: Set<BodyKind> = emptySet(), val methods: Set<String> = emptySet(), val statuses: Set<Int> = emptySet(),
+    val protocol: String="",val onlyIssues: Boolean=false,val order: RequestOrder=RequestOrder.NEWEST,
+) {
+    val count get()=domains.size+excluded.size+kinds.size+methods.size+statuses.size+(if(protocol.isNotEmpty()) 1 else 0)+(if(onlyIssues) 1 else 0)
+    fun matches(p: Packet): Boolean {
+        fun matchesDomain(rule: String): Boolean {val host=domain(p.host);val base=domain(rule);return host==base || (subdomains && host.endsWith(".$base"))}
+        if(domains.isNotEmpty() && domains.none(::matchesDomain)) return false
+        if(excluded.any(::matchesDomain)) return false
+        if(methods.isNotEmpty() && p.method !in methods) return false
+        if(statuses.isNotEmpty() && (p.status?.div(100) ?: 0) !in statuses) return false
+        if(protocol.isNotEmpty() && !p.protocol.startsWith(protocol)) return false
+        if(onlyIssues && !p.truncated && p.decodingNote.isBlank() && (p.status ?: 0)<400) return false
+        if(kinds.isNotEmpty() && responseKind(p) !in kinds && requestKind(p) !in kinds) return false
+        if(query.isNotBlank()) {
+            val metadata="${p.host} ${p.path} ${p.app} ${p.packageName} ${p.method} ${p.pid} ${p.uid}"
+            val haystack=when(area) {SearchArea.URL -> metadata;SearchArea.HEADERS -> p.requestHeaders+"\n"+p.responseHeaders;SearchArea.BODY -> p.request.substringAfter("\n\n","")+"\n"+p.response.substringAfter("\n\n","");SearchArea.ALL -> metadata+"\n"+p.request+"\n"+p.response}
+            if(!haystack.contains(query,true)) return false
+        }
+        return true
+    }
+    fun apply(packets: List<Packet>): List<Packet> {
+        val matches=packets.filter(::matches)
+        return when(order) {RequestOrder.NEWEST -> matches.sortedByDescending {it.timestamp};RequestOrder.OLDEST -> matches.sortedBy {it.timestamp};RequestOrder.SIZE -> matches.sortedByDescending {it.bytes}}
+    }
+    companion object {
+        fun domain(authority: String): String {
+            var value=authority.trim().lowercase().substringAfter("://").substringBefore('/').substringAfterLast('@')
+            value=if(value.startsWith('[')) value.substringAfter('[').substringBefore(']') else if(value.count {it==':'}==1 && value.substringAfterLast(':').all {it.isDigit()}) value.substringBeforeLast(':') else value
+            value=value.removeSuffix(".")
+            return runCatching {IDN.toASCII(value)}.getOrDefault(value)
+        }
+        private fun contentKind(headers: String,body64: String,preview: String): BodyKind? {
+            if(BodyPreview.mime(headers).isBlank() && body64.isBlank()) return null
+            val sample=preview.substringAfter("\n\n","").take(256)
+            return if(BodyPreview.mime(headers).isBlank() && sample.startsWith("二进制正文")) BodyKind.BINARY else BodyPreview.kind(headers,sample)
+        }
+        fun responseKind(p: Packet)=contentKind(p.responseHeaders,p.responseBodyBase64,p.response)
+        fun requestKind(p: Packet)=contentKind(p.requestHeaders,p.requestBodyBase64,p.request)
+    }
+}

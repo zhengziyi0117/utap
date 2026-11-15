@@ -1,0 +1,25 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.idea/
+*.iml
+captures/
+
+# Local capture payloads; commit aggregate evidence only.
+docs/evidence/*.json
+!docs/evidence/*summary.json
+!docs/evidence/v3-uid-filter.json
+
+# Local credentials, signing material, logs and generated installers.
+.env
+.env.*
+*.pem
+*.key
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.log
+*.apk
+*.aab

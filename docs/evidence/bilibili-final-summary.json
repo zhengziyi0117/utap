@@ -1,0 +1,37 @@
+{
+  "date": "2026-11-15",
+  "app": "bilibili",
+  "packageName": "com.bilibili.app.in",
+  "uid": 10311,
+  "versionName": "6.8.0",
+  "events": 70,
+  "protocols": {
+    "HTTP/2": 68,
+    "TLS": 2
+  },
+  "responses": {
+    "200": 6
+  },
+  "interfaces": [
+    {
+      "method": "POST",
+      "host": "hw-edge-v2.solseed.cn",
+      "path": "/bilibili.p2p.b3.tracker.v1.Register/Heartbeat"
+    },
+    {
+      "method": "POST",
+      "host": "nrpzfs.launches.appsflyersdk.com",
+      "path": "/api/v7.0/androidevent"
+    },
+    {
+      "method": "POST",
+      "host": "grpc.biliapi.net",
+      "path": "/bilibili.app.interface.v1.Search/DefaultWords"
+    },
+    {
+      "method": "POST",
+      "host": "hw-edge-v2.solseed.cn",
+      "path": "/bilibili.p2p.b3.tracker.v1.Register/ReleasePeerInfo"
+    }
+  ]
+}
