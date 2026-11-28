@@ -9,15 +9,15 @@
          launcher activities. Broad visibility is core to local per-app attribution. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <application
-        android:name=".NetGuardApplication"
+        android:name=".UTapApplication"
         android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_launcher"
-        android:label="NetGuard"
+        android:label="uTap"
         android:supportsRtl="true"
-        android:theme="@style/Theme.NetGuard">
+        android:theme="@style/Theme.UTap">
         <service android:name=".CaptureService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated local eBPF TLS traffic capture on a rooted device" />
         </service>

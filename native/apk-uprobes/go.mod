@@ -1,4 +1,4 @@
-module dev.netguard/apk-uprobes
+module dev.utap/apk-uprobes
 
 go 1.25.0
 

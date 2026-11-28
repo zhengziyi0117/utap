@@ -102,3 +102,21 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
 - 0.4.0 初次安装的真实 Bilibili 抓取：118 条记录，15 个域名，115 条 HTTP/2、3 条 HTTP/1.1，响应包含 JSON、gRPC、HTML、文本、AVIF 图片；仅汇总统计，不上传原始报文。
 - 本地 HTTPS 回归服务器及 debug 请求入口已实现，但十种响应的真机端到端回归尚未完成；应用私有证书写入步骤未成功，随后设备断开。服务器已停止；未修改系统 CA、全局信任或省电设置。
 - 最新预览 / 域名组合交互、图片解码、HTML/SVG 离线渲染及筛选结果导出仍待真机验收。不得将单元测试视为这些交互已通过。
+
+
+## 2026-11-28 · 0.5.0 交互减负、性能与协同升级
+
+### 自动检查
+- `:app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 通过，0 编译警告，0 lint 错误。
+- 新增单元测试覆盖：
+  - `TlsStreamParserTest.recordsDurationAndRetainsLargeBodiesUpTo512KB`：HTTP/2 真实耗时 `durationMs` 计算及 120 KB 大正文无截断完整保留（上限由 64 KB 升至 512 KB，解压上限由 256 KB 升至 1 MB）。
+  - `HarExporterTest`：标准 HAR 1.2 输出、HTTP/2 伪头过滤、查询参数、文本与图片 Base64 编码。
+  - `WebInspectorServerTest`：6 位随机口令鉴权（未授权 401）、`/health`、`/api/packets`、`/api/packet`（含 cURL）、`/api/har` 下载与 `POST /api/clear`。
+  - `PacketReplayTest`：从捕获报文提取可重放请求、过滤伪头/逐跳头，以及向本地回环服务真实发送 POST 并校验响应与非法协议拦截。
+
+### 未通过 / 待真机验收项
+- 当前 `adb devices` 未检测到已连接真机，以下真机交互与 Root 行为尚未在真机上完成端到端验收：
+  - 一键冷重启目标应用（`am force-stop` + 拉起）与「就绪后自动冷重启」链路；
+  - 手机端开启「电脑大屏协同（Web Inspector）」后经局域网 Wi-Fi 与 `adb forward` 在电脑浏览器实时查包与下载 HAR；
+  - 通知栏实时条数更新与「清空」快捷操作、高流量下的批刷流畅度与详情页编辑重发真实外网接口。
+

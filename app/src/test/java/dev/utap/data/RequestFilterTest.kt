@@ -1,0 +1,44 @@
+package dev.utap.data
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class RequestFilterTest {
+    private fun p(host: String="api.bilibili.com",mime: String="application/json",status: Int?=200,method: String="GET",time: Long=1,bytes: Long=10)=Packet(id=time,timestamp=time,app="bilibili",host=host,path="/v1?q=test",method=method,status=status,protocol="HTTP/2",bytes=bytes,pid=1,request="",responseHeaders="content-type: $mime\nx-marker: yes",response="headers\n\n{\"special\":true}")
+    @Test fun domainMatchingUsesHostBoundaryAndNormalizesPortCaseAndIdn() {
+        val filter=RequestFilter(domains=setOf("bilibili.com"),subdomains=true)
+        assertTrue(filter.matches(p("API.Bilibili.com:443")))
+        assertTrue(filter.matches(p("bilibili.com.")))
+        assertFalse(filter.matches(p("evilbilibili.com")))
+        assertFalse(filter.matches(p("bilibili.com.attacker.test")))
+        assertFalse(RequestFilter(domains=setOf("bilibili.com")).matches(p()))
+        assertEquals("2001:db8::1",RequestFilter.domain("[2001:db8::1]:443"))
+        assertEquals(RequestFilter.domain("例子.测试"),RequestFilter.domain("xn--fsqu00a.xn--0zwm56d"))
+    }
+    @Test fun includeUnionAndExclusionTakePrecedence() {
+        val filter=RequestFilter(domains=setOf("bilibili.com","biliapi.net"),excluded=setOf("data.bilibili.com"),subdomains=true)
+        assertTrue(filter.matches(p("grpc.biliapi.net")));assertFalse(filter.matches(p("data.bilibili.com")))
+        assertFalse(filter.matches(p("a.data.bilibili.com")))
+    }
+    @Test fun combinesKindsStatusAndMethodWithoutTreatingEmptyRequestsAsBinary() {
+        val filter=RequestFilter(kinds=setOf(BodyKind.JSON,BodyKind.XML),statuses=setOf(2,4),methods=setOf("POST"))
+        assertTrue(filter.matches(p(status=404,method="POST")))
+        assertFalse(filter.matches(p(method="GET")))
+        assertFalse(filter.matches(p(mime="image/png",method="POST")))
+        assertFalse(RequestFilter(kinds=setOf(BodyKind.BINARY)).matches(p()))
+        assertTrue(RequestFilter(statuses=setOf(0)).matches(p(status=null)))
+    }
+    @Test fun searchScopeAndSortAreIndependent() {
+        assertFalse(RequestFilter(query="special").matches(p()))
+        assertTrue(RequestFilter(query="special",area=SearchArea.BODY).matches(p()))
+        assertTrue(RequestFilter(query="x-marker",area=SearchArea.HEADERS).matches(p()))
+        val packets=listOf(p(time=2,bytes=10),p(time=1,bytes=100))
+        assertEquals(1L,RequestFilter(order=RequestOrder.SIZE).apply(packets).first().id)
+        assertEquals(2L,RequestFilter().apply(packets).first().id)
+    }
+    @Test fun issuesIncludeTruncationAndDecodeWarnings() {
+        val filter=RequestFilter(onlyIssues=true)
+        assertFalse(filter.matches(p()));assertTrue(filter.matches(p().copy(truncated=true)))
+        assertTrue(filter.matches(p().copy(decodingNote="缺少 HPACK 上下文")))
+    }
+}

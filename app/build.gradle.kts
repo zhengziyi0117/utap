@@ -6,14 +6,14 @@ plugins {
 }
 
 android {
-    namespace = "dev.netguard"
+    namespace = "dev.utap"
     compileSdk = 36
     defaultConfig {
-        applicationId = "dev.netguard"
+        applicationId = "dev.utap"
         minSdk = 28
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
     }
     buildFeatures { compose = true; buildConfig = true }
     packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += setOf("**/libecapture.so", "**/libapkprobes.so") } }

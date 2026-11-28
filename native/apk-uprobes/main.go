@@ -1,4 +1,4 @@
-// NetGuard adds connection-aware SSL API events to the eCapture session.
+// uTap adds connection-aware SSL API events to the eCapture session.
 package main
 
 import (
@@ -48,7 +48,7 @@ type tlsEvent struct {
 
 func main() {
 	owner := flag.Int("owner", 0, "eCapture PID")
-	parent := flag.Int("parent", 0, "NetGuard PID")
+	parent := flag.Int("parent", 0, "uTap PID")
 	uid := flag.Uint("uid", 0, "capture only this UID")
 	pid := flag.Uint("pid", 0, "capture only this PID")
 	library := flag.String("library", "/apex/com.android.conscrypt/lib64/libssl.so", "system TLS library")
@@ -458,7 +458,7 @@ func cleanupStaleAdapters() {
 			continue
 		}
 		args := strings.Split(string(b), "\x00")
-		if len(args) > 0 && strings.Contains(args[0], "/dev.netguard-") && strings.HasSuffix(args[0], "/libapkprobes.so") {
+		if len(args) > 0 && (strings.Contains(args[0], "/dev.utap-") || strings.Contains(args[0], "/dev.netguard-")) && strings.HasSuffix(args[0], "/libapkprobes.so") {
 			unix.Kill(pid, unix.SIGTERM)
 		}
 	}

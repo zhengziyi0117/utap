@@ -1,8 +1,8 @@
-NetGuard bundles eCapture v2.11.0 Android arm64, Apache-2.0.
+uTap bundles eCapture v2.11.0 Android arm64, Apache-2.0.
 https://github.com/gojue/ecapture/tree/v2.11.0
 Release archive SHA-256: f962faafc0f715ffb016b86ddb841c6844c27bdb4f177b43c3e72d89c260234a
 
-The NetGuard APK uprobe adapter uses github.com/cilium/ebpf v0.19.0 (MIT)
+The uTap APK uprobe adapter uses github.com/cilium/ebpf v0.19.0 (MIT)
 and golang.org/x/sys v0.31.0 (BSD-3-Clause). Their notices are included here.
 
 HTTP/2 HPACK decoding uses the pinned OkHttp 4.12.0 implementation (Apache-2.0).

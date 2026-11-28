@@ -16,15 +16,15 @@ a = p.parse_args()
 def adb(*args):
     return subprocess.check_output(['adb', '-s', a.serial, *args], text=True)
 def action(name):
-    return adb('shell', 'am', 'broadcast', '--receiver-foreground', '-n', 'dev.netguard/.RootDiagnosticReceiver', '-a', 'dev.netguard.' + name)
+    return adb('shell', 'am', 'broadcast', '--receiver-foreground', '-n', 'dev.utap/.RootDiagnosticReceiver', '-a', 'dev.utap.' + name)
 def snapshot():
     action('STATE')
-    status = adb('shell', 'run-as', 'dev.netguard', 'cat', 'files/capture-status.txt')
-    data = json.loads(adb('shell', 'run-as', 'dev.netguard', 'cat', 'files/capture-state.json'))
+    status = adb('shell', 'run-as', 'dev.utap', 'cat', 'files/capture-status.txt')
+    data = json.loads(adb('shell', 'run-as', 'dev.utap', 'cat', 'files/capture-state.json'))
     return status, data
 adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
 adb('shell', 'wm', 'dismiss-keyguard')
-adb('shell', 'am', 'start', '-W', '-n', 'dev.netguard/.MainActivity')
+adb('shell', 'am', 'start', '-W', '-n', 'dev.utap/.MainActivity')
 status, previous = snapshot()
 if not status.startswith(('RUNNING', 'STARTING')):
     action('START')
@@ -37,9 +37,9 @@ for _ in range(20):
     time.sleep(1)
 else:
     raise SystemExit('Native capture did not become ready')
-if previous.get('targetPackage') not in ('', None, 'dev.netguard'):
-    raise SystemExit('自检前请停止抓包，选择全部应用或 NetGuard，再运行此脚本')
-old = {e['path'] for e in previous['events'] if 'netguard-' in e['path']}
+if previous.get('targetPackage') not in ('', None, 'dev.utap'):
+    raise SystemExit('自检前请停止抓包，选择全部应用或 uTap，再运行此脚本')
+old = {e['path'] for e in previous['events'] if 'utap-' in e['path']}
 if a.background or a.screen_off:
     adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
 if a.screen_off:
@@ -49,7 +49,7 @@ try:
     action('TEST_REQUEST')
     for _ in range(20):
         status, data = snapshot()
-        request = next((e for e in data['events'] if 'netguard-' in e['path'] and e['path'] not in old), None)
+        request = next((e for e in data['events'] if 'utap-' in e['path'] and e['path'] not in old), None)
         if request:
             follow = [e for e in data['events'] if e['id'] >= request['id'] and e['pid'] == request['pid'] and e.get('connectionId') == request.get('connectionId')]
             body = ''.join(e['response'] for e in follow)
@@ -73,4 +73,4 @@ try:
 finally:
     if a.screen_off:
         adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
-    adb('shell', 'am', 'start', '-W', '-n', 'dev.netguard/.MainActivity')
+    adb('shell', 'am', 'start', '-W', '-n', 'dev.utap/.MainActivity')

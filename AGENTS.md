@@ -1,4 +1,4 @@
-# NetGuard 开发与真机测试约定
+# uTap 开发与真机测试约定
 
 ## 产品与数据
 - 原生 Android / Kotlin / Compose / Material 3，真实 Root eBPF 捕获优先。
