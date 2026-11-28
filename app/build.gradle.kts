@@ -15,6 +15,27 @@ android {
         versionCode = 5
         versionName = "0.5.0"
     }
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("UTAP_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("UTAP_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("UTAP_KEY_ALIAS")
+                keyPassword = System.getenv("UTAP_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = if (!System.getenv("UTAP_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
     buildFeatures { compose = true; buildConfig = true }
     packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += setOf("**/libecapture.so", "**/libapkprobes.so") } }
     compileOptions {
