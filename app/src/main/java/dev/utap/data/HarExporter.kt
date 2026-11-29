@@ -40,7 +40,7 @@ object HarExporter {
         }
     }
 
-    fun export(packets: List<Packet>, version: String = "0.5.0"): String {
+    fun export(packets: List<Packet>, version: String = "0.6.0"): String {
         val entries = JSONArray()
         packets.reversed().forEach { p ->
             val scheme = if (p.protocol.equals("HTTP", true)) "http" else "https"

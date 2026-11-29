@@ -19,12 +19,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import dev.utap.data.*
 
-val RequestFilterSaver = listSaver<RequestFilter,Any>(
-    save={listOf(it.query,it.area.name,it.domains.joinToString("\n"),it.excluded.joinToString("\n"),it.subdomains,it.kinds.joinToString(",") {k->k.name},it.methods.joinToString(","),it.statuses.joinToString(","),it.protocol,it.onlyIssues,it.order.name)},
-    restore={v ->
-        fun strings(index: Int,delimiter: String)=(v[index] as String).split(delimiter).filter {it.isNotBlank()}.toSet()
-        RequestFilter(v[0] as String,SearchArea.valueOf(v[1] as String),strings(2,"\n"),strings(3,"\n"),v[4] as Boolean,strings(5,",").map {BodyKind.valueOf(it)}.toSet(),strings(6,","),strings(7,",").map {it.toInt()}.toSet(),v[8] as String,v[9] as Boolean,RequestOrder.valueOf(v[10] as String))
-    })
+val RequestFilterSaver = listSaver<RequestFilter, Any>(
+    save = { filter ->
+        listOf(
+            filter.query, filter.area.name, filter.domains.joinToString("\n"), filter.excluded.joinToString("\n"),
+            filter.subdomains, filter.kinds.joinToString(",") { it.name }, filter.methods.joinToString(","),
+            filter.statuses.joinToString(","), filter.protocol, filter.onlyIssues, filter.order.name, filter.app,
+        )
+    },
+    restore = { values ->
+        fun strings(index: Int, delimiter: String) =
+            (values[index] as String).split(delimiter).filter { it.isNotBlank() }.toSet()
+        RequestFilter(
+            query = values[0] as String, area = SearchArea.valueOf(values[1] as String),
+            domains = strings(2, "\n"), excluded = strings(3, "\n"), subdomains = values[4] as Boolean,
+            kinds = strings(5, ",").map(BodyKind::valueOf).toSet(), methods = strings(6, ","),
+            statuses = strings(7, ",").map(String::toInt).toSet(), protocol = values[8] as String,
+            onlyIssues = values[9] as Boolean, order = RequestOrder.valueOf(values[10] as String),
+            app = values.getOrNull(11) as? String ?: "",
+        )
+    },
+)
 
 @Composable fun DomainPicker(packets: List<Packet>,filter: RequestFilter,onApply: (RequestFilter)->Unit,onClose: ()->Unit) {
     var draft by remember {mutableStateOf(filter)}
@@ -92,7 +107,7 @@ val RequestFilterSaver = listSaver<RequestFilter,Any>(
                 }
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                    TextButton(onClick={draft=RequestFilter(query=draft.query,area=draft.area,domains=draft.domains,excluded=draft.excluded,subdomains=draft.subdomains)}) {Text("重置这些条件")}
+                    TextButton(onClick={draft=RequestFilter(query=draft.query,area=draft.area,domains=draft.domains,excluded=draft.excluded,subdomains=draft.subdomains,app=draft.app)}) {Text("重置这些条件")}
                     Button(onClick={onApply(draft);onClose()}) {Text("应用筛选")}
                 }
             }

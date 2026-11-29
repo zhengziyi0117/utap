@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ type tlsEvent struct {
 	Original   uint32 `json:"original"`
 	Comm       string `json:"comm"`
 	Data       []byte `json:"data"`
+	Sni        string `json:"sni,omitempty"`
 	Lost       uint64 `json:"lost,omitempty"`
 }
 
@@ -53,6 +55,7 @@ func main() {
 	pid := flag.Uint("pid", 0, "capture only this PID")
 	library := flag.String("library", "/apex/com.android.conscrypt/lib64/libssl.so", "system TLS library")
 	apks := flag.String("apks", "", "target APK paths separated by colon")
+	libdirs := flag.String("libdir", "", "target native library directories separated by colon")
 	inventory := flag.Bool("inventory", false, "list pid uid cmdline")
 	flag.Parse()
 	if *inventory {
@@ -94,6 +97,9 @@ func main() {
 		}
 	}
 	attached := map[string]bool{}
+	type fileID struct{ dev, ino uint64 }
+	seenFiles := map[fileID]bool{}
+	payloadReady := false
 	var fds []int
 	defer func() {
 		for _, fd := range fds {
@@ -104,18 +110,41 @@ func main() {
 		if path == "" || attached[path] {
 			return
 		}
+		var stat unix.Stat_t
+		if unix.Stat(path, &stat) != nil {
+			return
+		}
 		attached[path] = true
-		fds = append(fds, attachPath(path, uint32(typ), retbit, collection.Programs)...)
+		// libdir and /proc/maps may name the same mapped inode through different paths.
+		id := fileID{stat.Dev, stat.Ino}
+		if seenFiles[id] {
+			return
+		}
+		seenFiles[id] = true
+		fds = append(fds, attachPath(path, uint32(typ), retbit, collection.Programs, &payloadReady)...)
 	}
 	attach(*library)
 	for _, path := range strings.Split(*apks, ":") {
 		attach(path)
 	}
-	if len(fds) == 0 {
-		fatal(fmt.Errorf("no TLS probes attached"))
+	for _, dir := range filepath.SplitList(*libdirs) {
+		if dir == "" {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "libdir", dir, err)
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".so") {
+				attach(filepath.Join(dir, entry.Name()))
+			}
+		}
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	fastPollUntil := time.Now().Add(10 * time.Second)
 	first := true
 	for {
 		if _, e := os.Stat(fmt.Sprintf("/proc/%d", *owner)); e != nil {
@@ -131,13 +160,20 @@ func main() {
 			attach(path)
 		}
 		if first {
+			if !payloadReady {
+				fatal(fmt.Errorf("no paired TLS data probes attached"))
+			}
 			fmt.Fprintln(os.Stderr, "APK_PROBES_READY connection-aware uid=", *uid)
 			first = false
+		}
+		interval := time.Second
+		if time.Now().Before(fastPollUntil) {
+			interval = 250 * time.Millisecond
 		}
 		select {
 		case <-signals:
 			return
-		case <-time.After(time.Second):
+		case <-time.After(interval):
 		}
 	}
 }
@@ -160,7 +196,16 @@ func readEvents(reader *perf.Reader, records chan<- tlsEvent) {
 		if n < 0 || n > len(b)-72 {
 			continue
 		}
-		records <- tlsEvent{Type: "tls", Time: binary.LittleEndian.Uint64(b), SSL: fmt.Sprintf("%x", binary.LittleEndian.Uint64(b[8:])), Generation: binary.LittleEndian.Uint64(b[16:]), Seq: binary.LittleEndian.Uint64(b[24:]), PID: binary.LittleEndian.Uint32(b[32:]), TID: binary.LittleEndian.Uint32(b[36:]), UID: binary.LittleEndian.Uint32(b[40:]), Read: binary.LittleEndian.Uint32(b[44:])&1 != 0, Started: binary.LittleEndian.Uint32(b[44:])&2 != 0, Original: binary.LittleEndian.Uint32(b[52:]), Comm: strings.TrimRight(string(b[56:72]), "\x00"), Data: append([]byte(nil), b[72:72+n]...)}
+		direction := binary.LittleEndian.Uint32(b[44:])
+		e := tlsEvent{Type: "tls", Time: binary.LittleEndian.Uint64(b), SSL: fmt.Sprintf("%x", binary.LittleEndian.Uint64(b[8:])), Generation: binary.LittleEndian.Uint64(b[16:]), Seq: binary.LittleEndian.Uint64(b[24:]), PID: binary.LittleEndian.Uint32(b[32:]), TID: binary.LittleEndian.Uint32(b[36:]), UID: binary.LittleEndian.Uint32(b[40:]), Read: direction&1 != 0, Started: direction&2 != 0, Original: binary.LittleEndian.Uint32(b[52:]), Comm: strings.TrimRight(string(b[56:72]), "\x00")}
+		if direction&4 != 0 {
+			e.Type = "sni"
+			e.Sni = string(b[72 : 72+n])
+		} else {
+			// Non-nil even for the empty payload of a failed user-memory copy.
+			e.Data = append([]byte{}, b[72:72+n]...)
+		}
+		records <- e
 	}
 }
 
@@ -180,12 +225,38 @@ func (h *tlsHeap) Pop() any     { old := *h; x := old[len(old)-1]; *h = old[:len
 func writeEvents(records <-chan tlsEvent) {
 	// Perf is per CPU. Preserve each connection/direction sequence even when a CPU
 	// buffer is drained after a newer event from another CPU. Bound gap waiting.
-	type stream struct {
-		next    uint64
-		pending map[uint64]tlsEvent
-		waiting time.Time
+	type streamKey struct {
+		pid        uint32
+		ssl        string
+		generation uint64
+		read       bool
 	}
-	streams := map[string]*stream{}
+	type serverName struct {
+		name     string
+		observed uint64
+	}
+	type stream struct {
+		lastSeen time.Time
+		sni      *serverName
+		next     uint64
+		pending  map[uint64]tlsEvent
+		waiting  time.Time
+	}
+	streams := map[streamKey]*stream{}
+	getStream := func(key streamKey) *stream {
+		if state := streams[key]; state != nil {
+			return state
+		}
+		peer := key
+		peer.read = !key.read
+		name := &serverName{}
+		if opposite := streams[peer]; opposite != nil {
+			name = opposite.sni
+		}
+		state := &stream{next: 1, pending: map[uint64]tlsEvent{}, sni: name}
+		streams[key] = state
+		return state
+	}
 	ticker := time.NewTicker(30 * time.Millisecond)
 	defer ticker.Stop()
 	encoder := json.NewEncoder(os.Stdout)
@@ -198,11 +269,14 @@ func writeEvents(records <-chan tlsEvent) {
 				}
 				continue
 			}
-			key := fmt.Sprintf("%d:%s:%d:%t", e.PID, e.SSL, e.Generation, e.Read)
-			state := streams[key]
-			if state == nil {
-				state = &stream{next: 1, pending: map[uint64]tlsEvent{}}
-				streams[key] = state
+			state := getStream(streamKey{e.PID, e.SSL, e.Generation, e.Read})
+			state.lastSeen = time.Now()
+			if e.Type == "sni" {
+				if e.Time >= state.sni.observed {
+					state.sni.observed = e.Time
+					state.sni.name = e.Sni
+				}
+				continue
 			}
 			if e.Seq >= state.next {
 				state.pending[e.Seq] = e
@@ -213,6 +287,9 @@ func writeEvents(records <-chan tlsEvent) {
 				var ready []tlsEvent
 				for {
 					if e, ok := state.pending[state.next]; ok {
+						if e.Time >= state.sni.observed {
+							e.Sni = state.sni.name
+						}
 						ready = append(ready, e)
 						delete(state.pending, state.next)
 						state.next++
@@ -241,7 +318,7 @@ func writeEvents(records <-chan tlsEvent) {
 					groups = append(groups, ready)
 				}
 				// Empty old streams can be retired; generations remain unique.
-				if len(streams) > 2048 && len(state.pending) == 0 {
+				if len(streams) > 2048 && len(state.pending) == 0 && time.Since(state.lastSeen) > 60*time.Second {
 					delete(streams, key)
 				}
 			}
@@ -305,7 +382,7 @@ func loadedLibraries(uid uint32) map[string]bool {
 	}
 	return out
 }
-func attachPath(path string, typ uint32, retbit uint64, programs map[string]*ebpf.Program) []int {
+func attachPath(path string, typ uint32, retbit uint64, programs map[string]*ebpf.Program, payloadReady *bool) []int {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -329,14 +406,14 @@ func attachPath(path string, typ uint32, retbit uint64, programs map[string]*ebp
 			if err != nil {
 				continue
 			}
-			fds = append(fds, attachELF(path, entry.Name, uint64(offset), io.NewSectionReader(f, offset, int64(entry.UncompressedSize64)), typ, retbit, programs)...)
+			fds = append(fds, attachELF(path, entry.Name, uint64(offset), io.NewSectionReader(f, offset, int64(entry.UncompressedSize64)), typ, retbit, programs, payloadReady)...)
 		}
 	} else {
-		fds = append(fds, attachELF(path, "", 0, f, typ, retbit, programs)...)
+		fds = append(fds, attachELF(path, "", 0, f, typ, retbit, programs, payloadReady)...)
 	}
 	return fds
 }
-func attachELF(path, name string, base uint64, r io.ReaderAt, typ uint32, retbit uint64, programs map[string]*ebpf.Program) []int {
+func attachELF(path, name string, base uint64, r io.ReaderAt, typ uint32, retbit uint64, programs map[string]*ebpf.Program, payloadReady *bool) []int {
 	ef, err := elf.NewFile(r)
 	if err != nil {
 		return nil
@@ -361,6 +438,10 @@ func attachELF(path, name string, base uint64, r io.ReaderAt, typ uint32, retbit
 			kind = "read_ex"
 		case "SSL_write_ex":
 			kind = "write_ex"
+		case "SSL_set_tlsext_host_name":
+			kind = "sni"
+		case "SSL_ctrl":
+			kind = "ctrl"
 		case "SSL_new":
 			kind = "new"
 		case "SSL_free":
@@ -382,12 +463,16 @@ func attachELF(path, name string, base uint64, r io.ReaderAt, typ uint32, retbit
 			continue
 		}
 		keys := []string{"enter_" + kind, "leave_" + strings.TrimSuffix(kind, "_ex")}
+		if kind == "sni" || kind == "ctrl" {
+			keys = []string{"enter_" + kind}
+		}
 		if kind == "new" {
 			keys = []string{"new_ssl"}
 		}
 		if kind == "free" {
 			keys = []string{"free_ssl"}
 		}
+		entryAttached := false
 		for index, key := range keys {
 			config := uint64(0)
 			if index == 1 || kind == "new" {
@@ -419,6 +504,11 @@ func attachELF(path, name string, base uint64, r io.ReaderAt, typ uint32, retbit
 				count++
 			}
 			if count > 0 {
+				if index == 0 {
+					entryAttached = true
+				} else if entryAttached {
+					*payloadReady = true
+				}
 				fmt.Fprintln(os.Stderr, "ATTACHED", path, name, key, fmt.Sprintf("%#x", offset), "cpus", count)
 			}
 		}

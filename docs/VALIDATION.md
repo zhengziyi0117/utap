@@ -120,3 +120,19 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
   - 手机端开启「电脑大屏协同（Web Inspector）」后经局域网 Wi-Fi 与 `adb forward` 在电脑浏览器实时查包与下载 HAR；
   - 通知栏实时条数更新与「清空」快捷操作、高流量下的批刷流畅度与详情页编辑重发真实外网接口。
 
+
+## 2026-11-29 · Material 3（莫奈取色 / 图标 / 分析合并）、HTTP/2 采集修复与 OkHttp 重发升级
+
+### 自动验证
+- **原生 eBPF 适配器**：使用 NDK clang + Go arm64 重新构建 [tls_bpf.o](file:///Users/ziyizheng/Other/vibe/utap/native/apk-uprobes/tls_bpf.o) 与 [libapkprobes.so](file:///Users/ziyizheng/Other/vibe/utap/app/src/main/jniLibs/arm64-v8a/libapkprobes.so) 通过（`0` CO-RE 重定位，最大直接栈偏移 `104` 字节，`go vet ./...` 通过）。新增 `SSL_set_tlsext_host_name` / `SSL_ctrl` SNI 事件、`--libdir` 预挂载与启动期 250ms 快速轮询。
+- **全量构建 / 单测 / Lint**：`:app:clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 全部通过；71 项 JUnit 单元测试 0 失败、0 跳过；Kotlin/Compose 0 编译警告；Lint 0 错误、9 条警告（均为既有依赖版本更新提示，已消除 `mipmap-anydpi-v26` 冗余目录警告）。
+- **测试覆盖新增**：
+  - HTTP/2：`ALTSVC` / `ORIGIN` / `PRIORITY_UPDATE` 及未知扩展帧跳过不破坏 HPACK、24 字节独立 preface、对向 `SETTINGS_HEADER_TABLE_SIZE` / `SETTINGS_MAX_FRAME_SIZE` 同步、活跃连接访问序 LRU 保活、连接中途部分 HPACK 静态/字面量头解码（不跨连接猜测）、`host` 头与同连接 TLS SNI 回退。
+  - OkHttp 重发：文本与 Base64 二进制/Protobuf 字节模式、解压后剥离 `Content-Encoding` 与 HTTP/2 逐跳头、`:scheme: http`、强制 HTTP/1.1 与自动 H2/H1 协议切换、重定向开关、本地 TLS 1.3 回环验证与 cURL 导出。
+  - 外观与分析合并：包名/应用名精确筛选、合并分析页统计口径（HTTP/2 占比、耗时均值、异常去重、响应优先类型分组）与筛选状态恢复；WCAG AA 对比度校核（回退配色最低 4.99:1，动态配色语义前景色最低 5.47:1）。
+
+### 未通过 / 待真机验收项
+- 当前多次检查 `adb devices` 均无已连接设备，以下项目尚未在真机完成端到端验收：
+  - Linux 5.10 真机 eBPF verifier 加载新版 `tls_bpf.o`（含 `SSL_set_tlsext_host_name` / `SSL_ctrl` SNI 探针）及真实目标应用 HTTP/2 采集效果（确认「未知目标」明显收敛）；
+  - Android 12+ 壁纸变更时的莫奈动态取色与 Android 13+ 桌面主题图标（`<monochrome>`）渲染效果；
+  - 合并后的「分析」页在手机/平板宽屏下的双栏布局、点击条目跳转筛选与 OkHttp 界面编辑/新建重发真实外网接口。

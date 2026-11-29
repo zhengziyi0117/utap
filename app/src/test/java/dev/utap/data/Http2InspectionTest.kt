@@ -29,4 +29,24 @@ class Http2InspectionTest {
         val result = Http2Inspection.inspect(bytes)!!
         assertEquals(200, result.status)
     }
+
+    @Test fun describesExtensionsAndContinuesThroughTheirPayloads() {
+        val frames = frame(10, 0, 1, byteArrayOf(0, 0)) + frame(12, 0, 0, byteArrayOf()) +
+            frame(16, 0, 0, byteArrayOf(0, 0, 0, 1)) + frame(222, 0, 0, ByteArray(13)) +
+            frame(1, 5, 3, byteArrayOf(0x82.toByte()) + literal(1, "extensions.test"))
+        val result = Http2Inspection.inspect(frames)!!
+        for (name in listOf("ALTSVC", "ORIGIN", "PRIORITY_UPDATE", "EXTENSION 222")) {
+            assertTrue(result.headerText.contains(name))
+        }
+        assertEquals("extensions.test", result.host)
+        assertEquals(3, result.stream)
+    }
+
+    @Test fun rejectsInvalidCoreLengthsStreamsAndNonemptySettingsAck() {
+        val invalid = listOf(frame(2, 0, 1, ByteArray(4)), frame(3, 0, 1, ByteArray(5)),
+            frame(4, 1, 0, ByteArray(6)), frame(6, 0, 0, ByteArray(7)),
+            frame(7, 0, 0, ByteArray(4)), frame(8, 0, 0, ByteArray(5)),
+            frame(0, 0, 0, byteArrayOf()), frame(9, 4, 0, byteArrayOf()))
+        for (bytes in invalid) assertNull(Http2Inspection.inspect(bytes))
+    }
 }

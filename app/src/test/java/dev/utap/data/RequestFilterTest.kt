@@ -5,6 +5,24 @@ import org.junit.Test
 
 class RequestFilterTest {
     private fun p(host: String="api.bilibili.com",mime: String="application/json",status: Int?=200,method: String="GET",time: Long=1,bytes: Long=10)=Packet(id=time,timestamp=time,app="bilibili",host=host,path="/v1?q=test",method=method,status=status,protocol="HTTP/2",bytes=bytes,pid=1,request="",responseHeaders="content-type: $mime\nx-marker: yes",response="headers\n\n{\"special\":true}")
+    @Test fun appFilterMatchesExactPackageAndComposesWithOtherCriteria() {
+        val packet = p().copy(packageName = "tv.danmaku.bili")
+        val filter = RequestFilter(app = "TV.DANMAKU.BILI")
+        assertTrue(filter.matches(packet))
+        assertFalse(filter.matches(packet.copy(packageName = "tv.danmaku.bili.beta")))
+        assertFalse(filter.matches(packet.copy(packageName = "other", host = "tv.danmaku.bili")))
+        assertFalse(filter.copy(statuses = setOf(5)).matches(packet))
+        assertEquals(1, filter.count)
+        assertEquals(0, filter.copy(app = "").count)
+    }
+
+    @Test fun appFilterMatchesExactDisplayLabelCaseInsensitively() {
+        val filter = RequestFilter(app = "BiliBili")
+        assertTrue(filter.matches(p()))
+        assertFalse(filter.matches(p().copy(app = "Bilibili HD")))
+        assertFalse(filter.matches(p().copy(app = "Browser", path = "/bilibili")))
+        assertTrue(RequestFilter(app = " ").matches(p()))
+    }
     @Test fun domainMatchingUsesHostBoundaryAndNormalizesPortCaseAndIdn() {
         val filter=RequestFilter(domains=setOf("bilibili.com"),subdomains=true)
         assertTrue(filter.matches(p("API.Bilibili.com:443")))

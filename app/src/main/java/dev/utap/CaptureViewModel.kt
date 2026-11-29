@@ -6,6 +6,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import dev.utap.data.*
+import dev.utap.ui.ThemeMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONArray
@@ -23,7 +24,8 @@ data class UiState(
     val message: String = "",
     val diagnostic: String = "",
     val config: CaptureConfig = CaptureConfig(),
-    val dark: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val dynamicColor: Boolean = true,
     val logTail: String = "",
     val testResult: String = "",
     val attachedLibs: List<String> = emptyList(),
@@ -32,7 +34,10 @@ data class UiState(
     val webInspectorPort: Int = 0,
     val webInspectorToken: String = "",
     val webInspectorHosts: List<String> = emptyList(),
-)
+) {
+    fun packetsForTarget(source: List<Packet> = packets): List<Packet> =
+        if (config.targetPackage.isBlank()) source else source.filter { it.packageName == config.targetPackage }
+}
 
 class CaptureController(private val app: Application) {
     private val viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -47,7 +52,8 @@ class CaptureController(private val app: Application) {
             prefs.getString("targetPackage", "") ?: "",
             prefs.getString("targetLabel", "") ?: "",
         ),
-        dark = prefs.getBoolean("dark", false),
+        themeMode = loadThemeMode(),
+        dynamicColor = prefs.getBoolean("dynamicColor", true),
         autoLaunchTarget = prefs.getBoolean("autoLaunchTarget", true),
     ))
     val state = _state.asStateFlow()
@@ -167,9 +173,25 @@ class CaptureController(private val app: Application) {
         _state.update { it.copy(config = config) }
     }
 
-    fun setDark(dark: Boolean) {
-        prefs.edit { putBoolean("dark", dark) }
-        _state.update { it.copy(dark = dark) }
+    private fun loadThemeMode(): ThemeMode {
+        val stored = prefs.getString("themeMode", null)
+        if (stored != null) return ThemeMode.entries.firstOrNull { it.name == stored } ?: ThemeMode.SYSTEM
+        val mode = if (prefs.getBoolean("dark", false)) ThemeMode.DARK else ThemeMode.SYSTEM
+        prefs.edit {
+            putString("themeMode", mode.name)
+            remove("dark")
+        }
+        return mode
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit { putString("themeMode", mode.name) }
+        _state.update { it.copy(themeMode = mode) }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        prefs.edit { putBoolean("dynamicColor", enabled) }
+        _state.update { it.copy(dynamicColor = enabled) }
     }
 
     fun setAutoLaunchTarget(enabled: Boolean) {
@@ -356,7 +378,7 @@ class CaptureController(private val app: Application) {
             runCatching {
                 val c = java.net.URL("https://example.com/?$marker").openConnection() as javax.net.ssl.HttpsURLConnection
                 c.connectTimeout = 12000; c.readTimeout = 12000
-                c.setRequestProperty("User-Agent", "uTap/0.5.0")
+                c.setRequestProperty("User-Agent", "uTap/${BuildConfig.VERSION_NAME}")
                 c.setRequestProperty("Accept-Encoding", "identity")
                 try { val code = c.responseCode; c.inputStream.use { it.readBytes() }; code } finally { c.disconnect() }
             }
@@ -367,10 +389,10 @@ class CaptureController(private val app: Application) {
         if (matched) _state.update { it.copy(testResult = "已通过 eBPF 捕获真实请求 · $marker") }
     }
 
-    fun exportHar(packets: List<Packet> = _state.value.packets): String = HarExporter.export(packets, "0.5.0")
+    fun exportHar(packets: List<Packet> = _state.value.packets): String = HarExporter.export(packets, BuildConfig.VERSION_NAME)
 
     fun exportJson(packets: List<Packet> = _state.value.packets): String = JSONObject().apply {
-        put("app", "uTap"); put("version", "0.5.0")
+        put("app", "uTap"); put("version", BuildConfig.VERSION_NAME)
         put("targetPackage", _state.value.config.targetPackage); put("targetLabel", _state.value.config.targetLabel)
         put("mode", _state.value.mode.name); put("exportedAt", System.currentTimeMillis())
         put("events", JSONArray().apply {
@@ -403,7 +425,8 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     val state = controller.state
     fun saveConfig(config: CaptureConfig) = controller.saveConfig(config)
     fun selectApp(packageName: String, label: String) = controller.selectApp(packageName, label)
-    fun setDark(dark: Boolean) = controller.setDark(dark)
+    fun setThemeMode(mode: ThemeMode) = controller.setThemeMode(mode)
+    fun setDynamicColor(enabled: Boolean) = controller.setDynamicColor(enabled)
     fun setAutoLaunchTarget(enabled: Boolean) = controller.setAutoLaunchTarget(enabled)
     fun dismissMessage() = controller.dismissMessage()
     fun clear() = controller.clear()

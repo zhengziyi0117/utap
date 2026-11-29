@@ -9,16 +9,19 @@ data class RequestFilter(
     val domains: Set<String> = emptySet(), val excluded: Set<String> = emptySet(), val subdomains: Boolean=false,
     val kinds: Set<BodyKind> = emptySet(), val methods: Set<String> = emptySet(), val statuses: Set<Int> = emptySet(),
     val protocol: String="",val onlyIssues: Boolean=false,val order: RequestOrder=RequestOrder.NEWEST,
+    val app: String = "",
 ) {
-    val count get()=domains.size+excluded.size+kinds.size+methods.size+statuses.size+(if(protocol.isNotEmpty()) 1 else 0)+(if(onlyIssues) 1 else 0)
+    val count get() = domains.size + excluded.size + kinds.size + methods.size + statuses.size +
+        (if (protocol.isNotEmpty()) 1 else 0) + (if (onlyIssues) 1 else 0) + (if (app.isNotBlank()) 1 else 0)
     fun matches(p: Packet): Boolean {
         fun matchesDomain(rule: String): Boolean {val host=domain(p.host);val base=domain(rule);return host==base || (subdomains && host.endsWith(".$base"))}
+        if (app.isNotBlank() && !p.packageName.equals(app, true) && !p.app.equals(app, true)) return false
         if(domains.isNotEmpty() && domains.none(::matchesDomain)) return false
         if(excluded.any(::matchesDomain)) return false
         if(methods.isNotEmpty() && p.method !in methods) return false
         if(statuses.isNotEmpty() && (p.status?.div(100) ?: 0) !in statuses) return false
         if(protocol.isNotEmpty() && !p.protocol.startsWith(protocol)) return false
-        if(onlyIssues && !p.truncated && p.decodingNote.isBlank() && (p.status ?: 0)<400) return false
+        if (onlyIssues && !hasIssue(p)) return false
         if(kinds.isNotEmpty() && responseKind(p) !in kinds && requestKind(p) !in kinds) return false
         if(query.isNotBlank()) {
             val metadata="${p.host} ${p.path} ${p.app} ${p.packageName} ${p.method} ${p.pid} ${p.uid}"
@@ -32,6 +35,8 @@ data class RequestFilter(
         return when(order) {RequestOrder.NEWEST -> matches.sortedByDescending {it.timestamp};RequestOrder.OLDEST -> matches.sortedBy {it.timestamp};RequestOrder.SIZE -> matches.sortedByDescending {it.bytes}}
     }
     companion object {
+        fun hasIssue(p: Packet) = p.truncated || p.decodingNote.isNotBlank() || (p.status ?: 0) >= 400
+
         fun domain(authority: String): String {
             var value=authority.trim().lowercase().substringAfter("://").substringBefore('/').substringAfterLast('@')
             value=if(value.startsWith('[')) value.substringAfter('[').substringBefore(']') else if(value.count {it==':'}==1 && value.substringAfterLast(':').all {it.isDigit()}) value.substringBeforeLast(':') else value
@@ -39,9 +44,12 @@ data class RequestFilter(
             return runCatching {IDN.toASCII(value)}.getOrDefault(value)
         }
         private fun contentKind(headers: String,body64: String,preview: String): BodyKind? {
-            if(BodyPreview.mime(headers).isBlank() && body64.isBlank()) return null
-            val sample=preview.substringAfter("\n\n","").take(256)
-            return if(BodyPreview.mime(headers).isBlank() && sample.startsWith("二进制正文")) BodyKind.BINARY else BodyPreview.kind(headers,sample)
+            val noMime = BodyPreview.mime(headers).isBlank()
+            if (noMime && body64.isBlank()) return null
+            val separator = preview.indexOf("\n\n")
+            val start = separator + 2
+            val sample = if (separator < 0) "" else preview.substring(start, minOf(start + 256, preview.length))
+            return if (noMime && sample.startsWith("二进制正文")) BodyKind.BINARY else BodyPreview.kind(headers, sample)
         }
         fun responseKind(p: Packet)=contentKind(p.responseHeaders,p.responseBodyBase64,p.response)
         fun requestKind(p: Packet)=contentKind(p.requestHeaders,p.requestBodyBase64,p.request)

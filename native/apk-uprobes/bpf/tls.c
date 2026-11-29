@@ -15,6 +15,7 @@ struct { __uint(type, 9); __uint(max_entries, 8192); __type(key, struct key); __
 struct { __uint(type, 2); __uint(max_entries, 1); __type(key, u32); __type(value, struct config); } filter SEC(".maps");
 struct { __uint(type, 6); __uint(max_entries, 1); __type(key, u32); __type(value, struct event); } scratch SEC(".maps");
 struct { __uint(type, 4); __type(key, u32); __type(value, u32); } events SEC(".maps");
+_Static_assert(__builtin_offsetof(struct event, data) == 72, "perf header layout");
 static void *(*lookup)(void *, const void *) = (void *)1;
 static long (*update)(void *, const void *, const void *, u64) = (void *)2;
 static long (*del)(void *, const void *) = (void *)3;
@@ -24,9 +25,37 @@ static u64 (*uid_gid)(void) = (void *)15;
 static long (*comm)(void *, u32) = (void *)16;
 static long (*output)(void *, void *, u64, void *, u64) = (void *)25;
 static long (*read_user)(void *, u32, const void *) = (void *)112;
+static long (*read_user_str)(void *, u32, const void *) = (void *)114;
 static __attribute__((always_inline)) int allowed(u64 id) {
     u32 zero = 0; struct config *c = lookup(&filter, &zero);
     return c && (!c->uid || c->uid == (u32)uid_gid()) && (!c->pid || c->pid == id >> 32);
+}
+static __attribute__((always_inline)) struct conn *connection(u64 ssl, u64 id) {
+    struct key key = {ssl, id >> 32, 0};
+    struct conn *conn = lookup(&connections, &key);
+    if (!conn) {
+        struct conn fresh = {ktime(), 0, 0, 0};
+        update(&connections, &key, &fresh, 1);
+        conn = lookup(&connections, &key);
+    }
+    return conn;
+}
+static __attribute__((always_inline)) int sni_event(struct regs *ctx, u64 name) {
+    u64 id = pid_tid(), ssl = ctx->x[0];
+    if (!allowed(id) || !ssl || !name) return 0;
+    u32 zero = 0;
+    struct event *e = lookup(&scratch, &zero);
+    if (!e) return 0;
+    struct conn *conn = connection(ssl, id);
+    if (!conn) return 0;
+    long n = read_user_str(e->data, 256, (void *)name);
+    if (n <= 1 || n >= 256) return 0; // Never publish a truncated hostname.
+    u32 size = (n - 1) & 255;
+    e->time = ktime(); e->ssl = ssl; e->generation = conn->generation; e->seq = 0;
+    e->pid = id >> 32; e->tid = id; e->uid = uid_gid(); e->direction = 4;
+    e->len = size; e->original = size; comm(e->comm, 16);
+    output(ctx, &events, 0xffffffffULL, e, 72 + size);
+    return 0;
 }
 static __attribute__((always_inline)) int enter(struct regs *ctx, void *calls, int ex) {
     u64 id = pid_tid(); if (!allowed(id)) return 0;
@@ -40,8 +69,7 @@ static __attribute__((always_inline)) int leave(struct regs *ctx, void *calls, u
     if (c.count) { u64 count = 0; if (n != 1 || read_user(&count, 8, (void *)c.count)) return 0; n = count; }
     if (n <= 0 || n > 0x7fffffff) return 0;
     u32 zero = 0; struct event *e = lookup(&scratch, &zero); if (!e) return 0;
-    struct key key = {c.ssl, id >> 32, 0}; struct conn *conn = lookup(&connections, &key);
-    if (!conn) { struct conn fresh = {ktime(), 0, 0, 0}; update(&connections, &key, &fresh, 1); conn = lookup(&connections, &key); if (!conn) return 0; }
+    struct conn *conn = connection(c.ssl, id); if (!conn) return 0;
     e->ssl = c.ssl; e->generation = conn->generation;
     e->pid = id >> 32; e->tid = id; e->uid = uid_gid(); e->direction = direction | (conn->started ? 2 : 0);
     comm(e->comm, 16);
@@ -53,12 +81,24 @@ static __attribute__((always_inline)) int leave(struct regs *ctx, void *calls, u
         size &= 32767;
         if (size > 24576) return 0;
         e->time = ktime();
+        // Report omitted plaintext explicitly. A failed copy emits one sequenced
+        // empty record with the real omitted byte count, never stale scratch bytes.
+        long failed = read_user(e->data, size, (void *)(c.buf + i * 24576));
         if (direction) e->seq = ++conn->read_seq; else e->seq = ++conn->write_seq;
         e->len = size; e->original = (i == 7) ? remaining : size;
-        if (read_user(e->data, size, (void *)(c.buf + i * 24576))) return 0;
+        if (failed) {
+            e->len = 0; e->original = remaining;
+            output(ctx, &events, 0xffffffffULL, e, 72);
+            return 0;
+        }
         output(ctx, &events, 0xffffffffULL, e, 72 + size);
     }
     return 0;
+}
+SEC("uprobe/sni") int enter_sni(struct regs *ctx) { return sni_event(ctx, ctx->x[1]); }
+SEC("uprobe/ctrl") int enter_ctrl(struct regs *ctx) {
+    if ((u32)ctx->x[1] != 55 || ctx->x[2] != 0) return 0;
+    return sni_event(ctx, ctx->x[3]);
 }
 SEC("uprobe/read") int enter_read(struct regs *ctx) { return enter(ctx, &reads, 0); }
 SEC("uretprobe/read") int leave_read(struct regs *ctx) { return leave(ctx, &reads, 1); }

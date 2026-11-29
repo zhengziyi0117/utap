@@ -1,7 +1,9 @@
 package dev.utap
 
+import android.graphics.Color.TRANSPARENT
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,11 +14,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,9 +31,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.utap.data.*
 import dev.utap.ui.*
@@ -39,37 +46,47 @@ class MainActivity : ComponentActivity() {
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
-            SideEffect {
-                WindowCompat.getInsetsController(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = !state.dark
-                    isAppearanceLightNavigationBars = !state.dark
-                }
+            val isDark = when (state.themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
             }
-            UTapTheme(state.dark) { UTapApp(state, vm) }
+            DisposableEffect(isDark) {
+                val style = if (isDark) SystemBarStyle.dark(TRANSPARENT) else SystemBarStyle.light(TRANSPARENT, TRANSPARENT)
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                onDispose { }
+            }
+            UTapTheme(dark = isDark, dynamicColor = state.dynamicColor) { UTapApp(state, vm) }
         }
     }
 }
 
-private data class Destination(val name: String, val icon: ImageVector)
+private data class Destination(val name: String, val filled: ImageVector, val outlined: ImageVector)
 private val destinations = listOf(
-    Destination("抓包", Icons.Outlined.Radar),
-    Destination("流量", Icons.Outlined.BarChart),
-    Destination("应用", Icons.Outlined.Apps),
-    Destination("工具", Icons.Outlined.DataObject),
-    Destination("设置", Icons.Outlined.Tune),
+    Destination("抓包", Icons.Filled.Radar, Icons.Outlined.Radar),
+    Destination("分析", Icons.Filled.Analytics, Icons.Outlined.Analytics),
+    Destination("工具", Icons.Filled.DataObject, Icons.Outlined.DataObject),
+    Destination("设置", Icons.Filled.Tune, Icons.Outlined.Tune),
 )
+
+@Composable private fun BrandMark() {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(36.dp).background(colors.primaryContainer, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.ic_utap_mark), null, Modifier.size(24.dp), tint = colors.onPrimaryContainer)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun UTapApp(state: UiState, vm: CaptureViewModel) {
-    var page by rememberSaveable { mutableIntStateOf(0) }
+    var page by key("fourDestinations") { rememberSaveable { mutableIntStateOf(0) } }
     var selected by rememberSaveable { mutableStateOf<Long?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
+    var composeRequest by rememberSaveable { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
     var showWebInspector by remember { mutableStateOf(false) }
     var criteria by rememberSaveable(stateSaver = RequestFilterSaver) { mutableStateOf(RequestFilter()) }
@@ -103,22 +120,23 @@ private val destinations = listOf(
         if (state.message.isNotEmpty()) { about = false }
     }
 
+    if (composeRequest) ReplayDialog(packet = null) { composeRequest = false }
     if (showWebInspector) WebInspectorDialog(state, vm) { showWebInspector = false }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val wide = maxWidth >= 700.dp
-        val expanded = maxWidth >= 1200.dp
+        val detailWidth = (maxWidth * .4f).coerceIn(280.dp, 480.dp)
         val packet = state.packets.firstOrNull { it.id == selected }
         Scaffold(
-            containerColor = colors.background,
+            containerColor = colors.surface,
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                if (!wide) NavigationBar(containerColor = colors.background, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
+                if (!wide) NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
                     destinations.forEachIndexed { i, item ->
                         NavigationBarItem(
                             selected = page == i,
-                            onClick = { page = i },
-                            icon = { Icon(item.icon, item.name, Modifier.size(22.dp)) },
+                            onClick = { if (page != i) selected = null; page = i },
+                            icon = { Icon(if (page == i) item.filled else item.outlined, null, Modifier.size(22.dp)) },
                             label = { Text(item.name, style = MaterialTheme.typography.labelMedium) },
                         )
                     }
@@ -130,17 +148,18 @@ private val destinations = listOf(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.size(30.dp).background(colors.primary, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.Sensors, null, Modifier.size(18.dp), tint = colors.onPrimary)
-                    }
+                    BrandMark()
                     Text("uTap", style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, letterSpacing = (-.5).sp), modifier = Modifier.weight(1f))
                     if (preparingExport) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    IconButton(onClick = { composeRequest = true }) {
+                        Icon(Icons.AutoMirrored.Outlined.Send, "新建 OkHttp 请求", tint = colors.onSurfaceVariant)
+                    }
                     Box {
                         IconButton(onClick = { showWebInspector = true }) {
-                            Icon(Icons.Outlined.Computer, "电脑大屏协同", Modifier.size(21.dp), tint = if (state.webInspectorRunning) Green else colors.onSurfaceVariant)
+                            Icon(Icons.Outlined.Computer, if (state.webInspectorRunning) "电脑大屏协同，运行中" else "电脑大屏协同", Modifier.size(21.dp), tint = if (state.webInspectorRunning) LocalUTapColors.current.success else colors.onSurfaceVariant)
                         }
                         if (state.webInspectorRunning) {
-                            Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(8.dp).background(Green, CircleShape))
+                            Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(8.dp).background(LocalUTapColors.current.success, CircleShape))
                         }
                     }
                     IconButton(onClick = { about = true }) {
@@ -150,18 +169,19 @@ private val destinations = listOf(
             },
         ) { padding ->
             Row(Modifier.fillMaxSize().padding(padding)) {
-                if (wide) NavigationRail(containerColor = colors.background, modifier = Modifier.width(84.dp).fillMaxHeight().padding(top = 16.dp), windowInsets = WindowInsets(0, 0, 0, 0)) {
-                    destinations.forEachIndexed { i, item ->
-                        NavigationRailItem(
-                            selected = page == i,
-                            onClick = { page = i },
-                            icon = { Icon(item.icon, item.name, Modifier.size(22.dp)) },
-                            label = { Text(item.name, style = MaterialTheme.typography.labelMedium) },
-                            modifier = Modifier.padding(bottom = 14.dp),
-                        )
+                if (wide) NavigationRail(containerColor = colors.surfaceContainerLow, modifier = Modifier.width(84.dp).fillMaxHeight(), windowInsets = WindowInsets(0, 0, 0, 0)) {
+                    Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                        destinations.forEachIndexed { i, item ->
+                            NavigationRailItem(
+                                selected = page == i,
+                                onClick = { if (page != i) selected = null; page = i },
+                                icon = { Icon(if (page == i) item.filled else item.outlined, null, Modifier.size(22.dp)) },
+                                label = { Text(item.name, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        }
+                        SmallLabel("v${BuildConfig.VERSION_NAME}", Modifier.padding(vertical = 12.dp))
                     }
-                    Spacer(Modifier.weight(1f))
-                    SmallLabel("v0.5.0", Modifier.padding(bottom = 20.dp))
                 }
                 Box(Modifier.weight(1f).fillMaxHeight().padding(start = if (wide) 12.dp else 14.dp, end = if (wide) 24.dp else 14.dp, top = if (wide) 12.dp else 4.dp)) {
                     AnimatedContent(page, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "navigation") { current ->
@@ -203,28 +223,28 @@ private val destinations = listOf(
                                 criteria = criteria,
                                 onCriteria = { criteria = it },
                             )
-                            1 -> TrafficScreen(state) { host -> onDomain(host, false) }
-                            2 -> AppsScreen(state) { appName ->
-                                criteria = RequestFilter(query = appName, area = SearchArea.URL)
+                            1 -> AnalyticsScreen(state, wide) { filter ->
+                                criteria = filter
+                                selected = null
                                 page = 0
                             }
-                            3 -> ToolsScreen()
-                            else -> SettingsScreen(state, vm) { showWebInspector = true }
+                            2 -> ToolsScreen(wide = wide)
+                            else -> SettingsScreen(state, vm, wide = wide) { showWebInspector = true }
                         }
                     }
                 }
-                if (expanded && packet != null && page == 0) {
-                    Surface(Modifier.width(420.dp).fillMaxHeight().padding(end = 20.dp, top = 12.dp, bottom = 16.dp), shape = RoundedCornerShape(22.dp)) {
+                if (wide && packet != null && page == 0) {
+                    Surface(Modifier.width(detailWidth).fillMaxHeight().padding(end = 20.dp, top = 12.dp, bottom = 16.dp), color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.extraLarge) {
                         PacketDetail(packet, onClose = { selected = null }, onDomain = onDomain)
                     }
                 }
             }
         }
-        if (packet != null && (!expanded || page != 0)) {
+        if (packet != null && !wide && page == 0) {
             ModalBottomSheet(
                 onDismissRequest = { selected = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = colors.surface,
+                containerColor = colors.surfaceContainerLow,
             ) {
                 Box(Modifier.fillMaxWidth().fillMaxHeight(.92f)) {
                     PacketDetail(packet, onClose = { selected = null }, onDomain = onDomain)
@@ -242,9 +262,9 @@ private val destinations = listOf(
     )
     if (about) AlertDialog(
         onDismissRequest = { about = false },
-        icon = { Icon(Icons.Outlined.Sensors, null) },
-        title = { Text("开始使用 uTap 0.5") },
-        text = { Text("1. 选择目标应用并点击「开始」，探针就绪后将自动冷重启并打开目标应用，确保 HTTP/2 连接完整解码。\n2. 点顶部电脑图标可开启「电脑大屏协同」，在电脑浏览器实时分析、复制 cURL 或导出标准 HAR 1.2。\n3. 报文详情支持顶部一键复制 cURL 与编辑重发（Replay）。") },
+        icon = { BrandMark() },
+        title = { Text("开始使用 uTap ${BuildConfig.VERSION_NAME}") },
+        text = { Text("1. 选择目标应用并点击「开始」，探针就绪后将自动冷重启并打开目标应用，确保 HTTP/2 连接完整解码。\n2. 点顶部电脑图标可开启「电脑大屏协同」，在电脑浏览器实时分析、复制 cURL 或导出标准 HAR 1.2。\n3. 在报文详情点「重发」可编辑原请求。点顶栏发送图标可新建 OkHttp 请求。") },
         confirmButton = { TextButton(onClick = { about = false }) { Text("知道了") } },
     )
     if (state.message.isNotEmpty()) AlertDialog(
@@ -252,6 +272,6 @@ private val destinations = listOf(
         title = { Text("抓包引擎提示") },
         text = { Text(state.message.take(1800), style = MaterialTheme.typography.bodySmall) },
         confirmButton = { TextButton(onClick = vm::dismissMessage) { Text("关闭") } },
-        dismissButton = { TextButton(onClick = { vm.dismissMessage(); page = 4 }) { Text("检查设置") } },
+        dismissButton = { TextButton(onClick = { vm.dismissMessage(); selected = null; page = 3 }) { Text("检查设置") } },
     )
 }

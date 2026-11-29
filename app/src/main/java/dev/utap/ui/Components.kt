@@ -6,6 +6,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,24 +36,48 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 
+@Composable internal fun AdaptiveColumns(
+    wide: Boolean,
+    modifier: Modifier = Modifier,
+    spacing: Dp = 12.dp,
+    primary: @Composable ColumnScope.() -> Unit,
+    supporting: @Composable ColumnScope.() -> Unit,
+) {
+    val arrangement = Arrangement.spacedBy(spacing)
+    if (wide) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            val pane = Modifier.weight(1f).fillMaxHeight()
+            Column(pane.verticalScroll(rememberScrollState()), verticalArrangement = arrangement, content = primary)
+            Column(pane.verticalScroll(rememberScrollState()), verticalArrangement = arrangement, content = supporting)
+        }
+    } else {
+        Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = arrangement) {
+            primary()
+            supporting()
+        }
+    }
+}
+
 @Composable fun SmallLabel(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-@Composable fun methodColor(method: String): Color = when (method.uppercase()) {
-    "GET" -> Blue
-    "POST" -> Green
-    "PUT", "PATCH" -> Amber
-    "DELETE" -> MaterialTheme.colorScheme.error
-    else -> Purple
+enum class TagTone { Neutral, Primary, Success, Warning, Info, Accent, Error }
+
+fun methodColor(method: String): TagTone = when (method.uppercase()) {
+    "GET" -> TagTone.Info
+    "POST" -> TagTone.Success
+    "PUT", "PATCH" -> TagTone.Warning
+    "DELETE" -> TagTone.Error
+    else -> TagTone.Accent
 }
 
-@Composable fun statusColor(status: Int?): Color = when {
-    status == null -> MaterialTheme.colorScheme.onSurfaceVariant
-    status < 300 -> Green
-    status < 400 -> Blue
-    status < 500 -> Amber
-    else -> MaterialTheme.colorScheme.error
+fun statusColor(status: Int?): TagTone = when (status?.div(100)) {
+    2 -> TagTone.Success
+    1, 3 -> TagTone.Info
+    4 -> TagTone.Warning
+    5 -> TagTone.Error
+    else -> TagTone.Neutral
 }
 
 @Composable fun AppAvatar(app: String, size: Dp = 40.dp, packageName: String = "") {
@@ -63,22 +89,34 @@ import java.util.*
         Image(actualIcon, null, Modifier.size(size))
         return
     }
-    val tint = when (app) { "Chrome" -> Blue; "GitHub" -> Color(0xFF48546A); "微信" -> Green; "哔哩哔哩" -> Color(0xFFBB6287); else -> Color(0xFF8470AE) }
-    val icon = when (app) { "Chrome" -> Icons.Outlined.Language; "GitHub" -> Icons.Outlined.Code; "微信" -> Icons.Outlined.ChatBubbleOutline; "哔哩哔哩" -> Icons.Outlined.SmartDisplay; "Google" -> Icons.Outlined.Search; else -> Icons.Outlined.Android }
-    Box(Modifier.size(size).background(tint.copy(alpha = .09f), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-        Icon(icon, null, Modifier.size(size * .53f), tint = tint)
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(size).background(colors.tertiaryContainer, MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
+        Text(app.trim().firstOrNull()?.uppercase() ?: "?", style = MaterialTheme.typography.labelLarge, color = colors.onTertiaryContainer)
     }
 }
 
-@Composable fun Tag(text: String, color: Color = MaterialTheme.colorScheme.primary) {
-    Text(text, Modifier.background(color.copy(alpha = .11f), RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-        color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+@Composable fun Tag(text: String, tone: TagTone = TagTone.Neutral) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = LocalUTapColors.current
+    val (ink, background) = when (tone) {
+        TagTone.Neutral -> colors.onSurfaceVariant to colors.surfaceContainerHigh
+        TagTone.Primary -> colors.onPrimaryContainer to colors.primaryContainer
+        TagTone.Success -> semantic.success to semantic.successContainer
+        TagTone.Warning -> semantic.warning to semantic.warningContainer
+        TagTone.Info -> semantic.info to semantic.infoContainer
+        TagTone.Accent -> semantic.accent to semantic.accentContainer
+        TagTone.Error -> colors.onErrorContainer to colors.errorContainer
+    }
+    Text(text, Modifier.background(background, MaterialTheme.shapes.extraSmall).padding(horizontal = 6.dp, vertical = 2.dp),
+        color = ink, style = MaterialTheme.typography.labelSmall, maxLines = 1)
 }
 
 @Composable fun StatusDot(active: Boolean) {
-    val transition = rememberInfiniteTransition(label = "capture")
-    val opacity by transition.animateFloat(.35f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse")
-    Box(Modifier.size(7.dp).alpha(if (active) opacity else 1f).background(if (active) Green else MaterialTheme.colorScheme.onSurfaceVariant, CircleShape))
+    val opacity = if (active) {
+        val transition = rememberInfiniteTransition(label = "capture")
+        transition.animateFloat(.5f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse").value
+    } else 1f
+    Box(Modifier.size(7.dp).alpha(opacity).background(if (active) LocalUTapColors.current.success else MaterialTheme.colorScheme.outline, CircleShape))
 }
 
 @Composable fun Metric(label: String, value: String, modifier: Modifier = Modifier, unit: String = "") {
@@ -95,7 +133,6 @@ import java.util.*
     val primary = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.outlineVariant
     val ceiling = maxOf(rates.maxOrNull() ?: 0, 1024L).toFloat() * 1.25f
-    val progress by animateFloatAsState(1f, tween(450), label = "chart")
     Column(modifier) {
         if (!compact) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             SmallLabel("${formatBytes(ceiling.toLong())}/s")
@@ -109,7 +146,7 @@ import java.util.*
                 drawLine(grid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 7f)))
             }
             if (rates.size < 2) return@Canvas
-            val points = rates.mapIndexed { i, n -> Offset(size.width * i / (rates.size - 1), size.height - (n / ceiling * size.height * progress)) }
+            val points = rates.mapIndexed { i, n -> Offset(size.width * i / (rates.size - 1), size.height - (n / ceiling * size.height)) }
             val path = Path().apply {
                 moveTo(points[0].x, points[0].y)
                 for (i in 1 until points.size) {
@@ -129,11 +166,11 @@ import java.util.*
 
 @Composable fun PacketRow(packet: Packet, wide: Boolean, selected: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val kind = remember(packet.id, packet.responseHeaders, packet.requestHeaders, packet.responseBodyBase64) {
+    val kind = remember(packet) {
         RequestFilter.responseKind(packet) ?: RequestFilter.requestKind(packet)
     }
-    val hasIssue = packet.truncated || packet.decodingNote.isNotBlank()
-    Surface(onClick = onClick, color = if (selected) colors.primaryContainer.copy(alpha = .5f) else colors.surface) {
+    val hasIssue = RequestFilter.hasIssue(packet)
+    Surface(onClick = onClick, color = if (selected) colors.secondaryContainer.copy(alpha = .45f) else colors.surface) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = if (wide) 20.dp else 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -150,7 +187,7 @@ import java.util.*
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (hasIssue) Icon(Icons.Outlined.WarningAmber, "存在截断或解码提示", Modifier.size(14.dp), tint = Amber)
+                    if (hasIssue) Icon(Icons.Outlined.WarningAmber, "请求异常", Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
                 }
                 Text(
                     packet.path.substringBefore('?') + if (packet.path.contains('?')) " ?…" else "",
@@ -162,12 +199,12 @@ import java.util.*
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SmallLabel(if (wide) "${packet.app} · ${packet.protocol} · ${timeOf(packet.timestamp)}" else "${packet.app} · ${timeOf(packet.timestamp)}")
-                    if (kind != null) Tag(kind.label, colors.onSurfaceVariant)
+                    if (kind != null) Tag(kind.label)
                 }
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (packet.status != null) Tag(packet.status.toString(), statusColor(packet.status))
-                else Tag(packet.direction, colors.onSurfaceVariant)
+                else Tag(packet.direction)
                 SmallLabel(buildString {
                     append(formatBytes(packet.bytes))
                     packet.durationMs?.let { append(" · ${it}ms") }
@@ -190,7 +227,7 @@ import java.util.*
     }
     val colors = MaterialTheme.colorScheme
     Dialog(onDismissRequest = onClose) {
-        Surface(shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
+        Surface(color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Computer, null, tint = colors.primary)

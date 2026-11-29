@@ -1,14 +1,15 @@
 package dev.utap.ui
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.automirrored.outlined.ManageSearch
@@ -18,6 +19,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -51,7 +54,8 @@ enum class ExportFormat { HAR, JSON }
     val locked = running || starting
     val colors = MaterialTheme.colorScheme
     LaunchedEffect(state.packets.isEmpty()) { if (state.packets.isEmpty()) frozen = null }
-    val source = (frozen ?: state.packets).filter { state.config.targetPackage.isBlank() || it.packageName == state.config.targetPackage }
+    val snapshot = frozen ?: state.packets
+    val source = remember(snapshot, state.config.targetPackage) { state.packetsForTarget(snapshot) }
     val filtered = remember(source, criteria) { criteria.apply(source) }
     if (domainPicker) DomainPicker(source, criteria, onCriteria) { domainPicker = false }
     if (advanced) AdvancedFilters(criteria, onCriteria) { advanced = false }
@@ -60,7 +64,7 @@ enum class ExportFormat { HAR, JSON }
         item {
             Surface(
                 color = colors.surfaceContainerLow,
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.large,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -68,7 +72,7 @@ enum class ExportFormat { HAR, JSON }
                         Surface(
                             onClick = { if (!locked) picker = true },
                             enabled = !locked,
-                            color = colors.surface,
+                            color = colors.surfaceContainerHighest,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -144,7 +148,7 @@ enum class ExportFormat { HAR, JSON }
             }
         }
         stickyHeader {
-            Surface(color = colors.background) {
+            Surface(color = colors.surface) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedTextField(
                         criteria.query,
@@ -161,6 +165,13 @@ enum class ExportFormat { HAR, JSON }
                         shape = RoundedCornerShape(12.dp),
                     )
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (criteria.app.isNotBlank()) InputChip(
+                            selected = true,
+                            modifier = Modifier.widthIn(max = 240.dp),
+                            onClick = { onCriteria(criteria.copy(app = "")) },
+                            label = { Text("应用 · ${criteria.app}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = { Icon(Icons.Outlined.Close, "清除应用筛选", Modifier.size(16.dp)) },
+                        )
                         FilterChip(
                             criteria.domains.isNotEmpty() || criteria.excluded.isNotEmpty(),
                             { domainPicker = true },
@@ -257,73 +268,51 @@ enum class ExportFormat { HAR, JSON }
     }
 }
 
-@Composable fun TrafficScreen(state: UiState, onSelectDomain: (String) -> Unit) {
+@Composable private fun AppearanceSettings(state: UiState, vm: CaptureViewModel) {
     val colors = MaterialTheme.colorScheme
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { PageHeading("流量分析", "点击任意域名可直接跳转查看该域名的所有请求") }
-        item {
-            Surface(shape = RoundedCornerShape(20.dp)) {
-                Column(Modifier.padding(20.dp)) {
-                    SmallLabel("累计捕获流量")
-                    Text(formatBytes(state.packets.sumOf { it.bytes }), Modifier.padding(top = 6.dp), style = MaterialTheme.typography.headlineLarge)
-                    TrafficChart(state.rates, Modifier.padding(top = 20.dp), height = 180.dp)
+    val supported = supportsDynamicColor()
+    Surface(color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("外观模式", style = MaterialTheme.typography.titleMedium)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                ThemeMode.entries.forEachIndexed { index, mode ->
+                    SegmentedButton(
+                        selected = state.themeMode == mode,
+                        onClick = { vm.setThemeMode(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(index, ThemeMode.entries.size),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) { Text(mode.label) }
                 }
             }
-        }
-        item { Text("域名流量排行", style = MaterialTheme.typography.titleLarge) }
-        val groups = state.packets.groupBy { it.host }
-            .map { (host, list) -> Triple(host, list.size, list.sumOf { it.bytes }) }
-            .sortedByDescending { it.third }
-        val total = groups.sumOf { it.third }.coerceAtLeast(1)
-        items(groups.take(30), key = { it.first }) { (host, count, bytes) ->
-            Column(
-                Modifier.fillMaxWidth().clickable { onSelectDomain(host) }.padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(host, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    SmallLabel("$count 条 · ${formatBytes(bytes)}")
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
-                }
-                LinearProgressIndicator(progress = { bytes.toFloat() / total }, modifier = Modifier.fillMaxWidth().height(6.dp), color = colors.primary, trackColor = colors.surfaceContainerHigh, gapSize = 0.dp, drawStopIndicator = {})
-            }
-        }
-        if (groups.isEmpty()) item { EmptyState(Icons.Outlined.BarChart, "暂无流量数据", "捕获事件后即可查看统计") }
-        item { Spacer(Modifier.height(24.dp)) }
-    }
-}
-
-@Composable fun AppsScreen(state: UiState, onSelect: (String) -> Unit) {
-    val groups = state.packets.groupBy { it.app }.toList().sortedByDescending { it.second.sumOf { p -> p.bytes } }
-    LazyColumn {
-        item { PageHeading("关联应用", "点击应用可直接跳转至抓包页按该应用筛选") }
-        items(groups, key = { it.first }) { (name, packets) ->
-            Surface(onClick = { onSelect(name) }, shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    AppAvatar(name, 42.dp, packets.first().packageName)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(name, style = MaterialTheme.typography.titleMedium)
-                        SmallLabel("${packets.size} 条记录 · ${packets.map { it.host }.distinct().size} 个域名")
+            HorizontalDivider(color = colors.outlineVariant)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("莫奈动态取色", style = MaterialTheme.typography.titleMedium)
+                    SmallLabel(if (supported) "跟随系统壁纸自动提取 Material You 配色" else "需要 Android 12 及以上系统")
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(colors.primary, colors.secondary, colors.tertiary, colors.primaryContainer).forEach { swatch ->
+                            Spacer(Modifier.size(16.dp).background(swatch, CircleShape).border(1.dp, colors.outlineVariant, CircleShape))
+                        }
                     }
-                    Text(formatBytes(packets.sumOf { it.bytes }), style = MaterialTheme.typography.bodyMedium)
-                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Switch(
+                    checked = state.dynamicColor && supported, onCheckedChange = vm::setDynamicColor, enabled = supported,
+                    modifier = Modifier.semantics { contentDescription = "莫奈动态取色" },
+                )
             }
         }
-        if (groups.isEmpty()) item { EmptyState(Icons.Outlined.Apps, "暂无关联应用", "捕获事件后将按进程归类展示") }
-        item { SmallLabel("根据进程 PID、UID 和系统包管理器识别真实应用。", Modifier.padding(top = 12.dp)) }
     }
 }
 
-@Composable fun SettingsScreen(state: UiState, vm: CaptureViewModel, onOpenWebInspector: () -> Unit) {
+@Composable fun SettingsScreen(state: UiState, vm: CaptureViewModel, wide: Boolean = false, onOpenWebInspector: () -> Unit) {
     var config by remember(state.config) { mutableStateOf(state.config) }
     var saved by remember { mutableStateOf(false) }
     val locked = state.status == CaptureState.RUNNING || state.status == CaptureState.STARTING
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    AdaptiveColumns(wide, Modifier.fillMaxSize(), spacing = 18.dp, primary = {
         PageHeading("设置", "配置抓包引擎、冷启动与电脑大屏协同")
-        Surface(color = colors.surfaceContainerLow, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        AppearanceSettings(state, vm)
+        Surface(color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -340,16 +329,9 @@ enum class ExportFormat { HAR, JSON }
                     }
                     OutlinedButton(onClick = onOpenWebInspector) { Text(if (state.webInspectorRunning) "查看地址" else "开启") }
                 }
-                HorizontalDivider(color = colors.outlineVariant)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("深色外观", style = MaterialTheme.typography.titleMedium)
-                        SmallLabel("为长时间分析提供更柔和的显示")
-                    }
-                    Switch(state.dark, vm::setDark)
-                }
             }
         }
+    }) {
         Text("抓包引擎", style = MaterialTheme.typography.titleMedium)
         Text("内置 eCapture v2.11.0 + 自有 arm64 APK Uprobe · Root", style = MaterialTheme.typography.bodyMedium)
         SmallLabel("自动检测 BTF，兼容 non-CO-RE 内核；每方向正文上限 512 KB，解压上限 1 MB。")
@@ -373,7 +355,7 @@ enum class ExportFormat { HAR, JSON }
         HorizontalDivider(color = colors.outlineVariant)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("关于 uTap", style = MaterialTheme.typography.titleMedium)
-            SmallLabel("版本 0.5.0 · Jetpack Compose / Material 3")
+            SmallLabel("版本 ${BuildConfig.VERSION_NAME} · Jetpack Compose / Material 3")
             SmallLabel("支持标准 HAR 1.2 / JSON 导出、本地请求编辑重发、电脑大屏 Web Inspector 协同与目标应用一键冷重启。")
             SmallLabel("HTTP/2 按连接及 stream 重组头块与正文；QUIC / HTTP/3 与隐藏符号静态 TLS 库暂不覆盖。")
         }

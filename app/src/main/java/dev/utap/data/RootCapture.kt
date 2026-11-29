@@ -73,7 +73,8 @@ class RootCapture(private val context: Context) {
                 if(helper.canExecute() && pid != null && p.isAlive) {
                     val target = config.targetPackage.takeIf { it.isNotBlank() }?.let { context.packageManager.getApplicationInfo(it, 0) }
                     val extra = " --library " + quote(config.library) + " --uid " + (target?.uid ?: 0) +
-                        " --pid " + (config.pid.toIntOrNull() ?: 0) + " --apks " + quote(target?.let { (listOf(it.sourceDir) + it.splitSourceDirs.orEmpty()).joinToString(":") }.orEmpty())
+                        " --pid " + (config.pid.toIntOrNull() ?: 0) + " --apks " + quote(target?.let { (listOf(it.sourceDir) + it.splitSourceDirs.orEmpty()).joinToString(":") }.orEmpty()) +
+                        (target?.nativeLibraryDir?.let { " --libdir " + quote(it) } ?: "")
                     val adapter = rootProcess("echo \$\$ > ${quote(apkPidFile.absolutePath)}; exec ${quote(helper.absolutePath)} --owner $pid --parent ${android.os.Process.myPid()}$extra")
                     apkProcess = adapter
                     try { adapter.inputStream.bufferedReader().useLines { lines -> lines.forEach { if(it.startsWith("{")) {
