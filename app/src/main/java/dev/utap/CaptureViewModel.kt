@@ -29,7 +29,7 @@ data class UiState(
     val logTail: String = "",
     val testResult: String = "",
     val attachedLibs: List<String> = emptyList(),
-    val autoLaunchTarget: Boolean = true,
+    val autoLaunchTarget: Boolean = false,
     val webInspectorRunning: Boolean = false,
     val webInspectorPort: Int = 0,
     val webInspectorToken: String = "",
@@ -54,7 +54,7 @@ class CaptureController(private val app: Application) {
         ),
         themeMode = loadThemeMode(),
         dynamicColor = prefs.getBoolean("dynamicColor", true),
-        autoLaunchTarget = prefs.getBoolean("autoLaunchTarget", true),
+        autoLaunchTarget = prefs.getBoolean("autoLaunchTarget", false),
     ))
     val state = _state.asStateFlow()
 
@@ -72,6 +72,8 @@ class CaptureController(private val app: Application) {
     private val logFile = File(app.filesDir, "capture-log.txt")
     private var job: Job? = null
     private var clock: Job? = null
+    private var lastNotifiedCount = -1
+    private var lastNotifiedBytes = -1L
     private val bytesSinceTick = AtomicLong(0)
     private var stopping = false
 
@@ -206,10 +208,7 @@ class CaptureController(private val app: Application) {
         packetsDirty.set(false)
         bytesSinceTick.set(0)
         _state.update { it.copy(packets = emptyList(), rates = List(40) { 0L }) }
-        if (_state.value.status == CaptureState.RUNNING) {
-            val cfg = _state.value.config
-            CaptureService.updateNotification(app, 0, cfg.targetLabel.ifBlank { cfg.targetPackage })
-        }
+        viewModelScope.launch { updateNotificationIfChanged() }
     }
 
     fun inspect() = viewModelScope.launch {
@@ -339,18 +338,28 @@ class CaptureController(private val app: Application) {
     private fun startClock() {
         clock?.cancel()
         bytesSinceTick.set(0)
+        lastNotifiedCount = -1
+        lastNotifiedBytes = -1L
         clock = viewModelScope.launch {
-            var lastNotifiedCount = -1
             while (isActive) {
                 delay(1000)
                 val delta = bytesSinceTick.getAndSet(0)
                 _state.update { it.copy(elapsed = it.elapsed + 1, rates = (it.rates.drop(1) + delta)) }
-                val snap = _state.value
-                if (snap.status == CaptureState.RUNNING && snap.packets.size != lastNotifiedCount) {
-                    lastNotifiedCount = snap.packets.size
-                    CaptureService.updateNotification(app, lastNotifiedCount, snap.config.targetLabel.ifBlank { snap.config.targetPackage })
-                }
+                updateNotificationIfChanged()
             }
+        }
+    }
+
+    private fun updateNotificationIfChanged() {
+        val snap = _state.value
+        if (stopping || snap.status != CaptureState.RUNNING) return
+        val count = snap.packets.size
+        val totalBytes = snap.packets.sumOf { it.bytes }
+        if (count == lastNotifiedCount && totalBytes == lastNotifiedBytes) return
+        val target = snap.config.targetLabel.ifBlank { snap.config.targetPackage }
+        if (CaptureService.updateNotification(app, count, totalBytes, target)) {
+            lastNotifiedCount = count
+            lastNotifiedBytes = totalBytes
         }
     }
 

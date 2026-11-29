@@ -1,30 +1,47 @@
 package dev.utap
 
-import android.app.*
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
+import dev.utap.data.CaptureState
 
 class CaptureService : Service() {
     private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private val startedAtMs = System.currentTimeMillis()
+    private val vendor = CaptureLiveIsland.detectVendor()
 
-    private fun buildNotification(count: Int, targetLabel: String): Notification {
+    private fun buildNotification(count: Int, totalBytes: Long, targetLabel: String, starting: Boolean = false): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, CaptureService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val clear = PendingIntent.getService(this, 2, Intent(this, CaptureService::class.java).setAction(ACTION_CLEAR), PendingIntent.FLAG_IMMUTABLE)
-        val title = if (targetLabel.isBlank()) "uTap · 抓包中" else "uTap · $targetLabel"
-        val subtitle = "已捕获 $count 条 TLS 明文，点击返回查看"
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(dev.utap.R.drawable.ic_launcher)
+        val (title, subtitle, chipText) = CaptureLiveIsland.notificationText(count, totalBytes, targetLabel, starting)
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_utap_mark)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(0, "清空", clear)
-            .addAction(0, "停止抓包", stop)
+            .setWhen(startedAtMs)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .addAction(Notification.Action.Builder(null, "清空", clear).build())
+            .addAction(Notification.Action.Builder(null, "停止抓包", stop).build())
+            .apply {
+                if (Build.VERSION.SDK_INT >= 36) {
+                    // The platform setter is public from 36.1. Its documented extra also works on 36.0.
+                    extras.putBoolean("android.requestPromotedOngoing", true)
+                    setShortCriticalText(chipText)
+                }
+                CaptureLiveIsland.applyVendorExtras(extras, vendor, title, subtitle, chipText, targetLabel, ongoing = true)
+            }
             .build()
     }
 
@@ -32,11 +49,18 @@ class CaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "网络抓包", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "网络抓包实况", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+        })
         val controller = (application as UTapApplication).capture
         val state = controller.state.value
-        val notification = buildNotification(state.packets.size, state.config.targetLabel.ifBlank { state.config.targetPackage })
-        if (android.os.Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        val notification = buildNotification(
+            state.packets.size, state.packets.sumOf { it.bytes }, state.config.targetLabel.ifBlank { state.config.targetPackage },
+            starting = state.status == CaptureState.STARTING,
+        )
+        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(NOTIFICATION_ID, notification)
         wakeLock = getSystemService(android.os.PowerManager::class.java)
             .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "uTap:Capture")
@@ -45,14 +69,20 @@ class CaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val capture = (application as UTapApplication).capture
+        val status = capture.state.value.status
+        if (status != CaptureState.STARTING && status != CaptureState.RUNNING) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> capture.stop()
             ACTION_CLEAR -> capture.clear()
             ACTION_UPDATE -> {
                 val count = intent.getIntExtra(EXTRA_COUNT, capture.state.value.packets.size)
+                val totalBytes = intent.getLongExtra(EXTRA_BYTES, 0L)
                 val target = intent.getStringExtra(EXTRA_TARGET).orEmpty()
                 getSystemService(NotificationManager::class.java)
-                    ?.notify(NOTIFICATION_ID, buildNotification(count, target))
+                    ?.notify(NOTIFICATION_ID, buildNotification(count, totalBytes, target))
             }
         }
         return START_NOT_STICKY
@@ -68,20 +98,22 @@ class CaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        private const val CHANNEL_ID = "capture"
+        private const val CHANNEL_ID = "capture_live"
         private const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "STOP"
         const val ACTION_CLEAR = "CLEAR"
         const val ACTION_UPDATE = "UPDATE"
         const val EXTRA_COUNT = "count"
+        const val EXTRA_BYTES = "bytes"
         const val EXTRA_TARGET = "target"
 
-        fun updateNotification(context: Context, count: Int, targetLabel: String) {
+        fun updateNotification(context: Context, count: Int, totalBytes: Long, targetLabel: String): Boolean {
             val intent = Intent(context, CaptureService::class.java)
                 .setAction(ACTION_UPDATE)
                 .putExtra(EXTRA_COUNT, count)
+                .putExtra(EXTRA_BYTES, totalBytes)
                 .putExtra(EXTRA_TARGET, targetLabel)
-            runCatching { context.startService(intent) }
+            return runCatching { context.startService(intent) != null }.getOrDefault(false)
         }
     }
 }

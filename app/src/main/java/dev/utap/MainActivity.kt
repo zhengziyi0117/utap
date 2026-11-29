@@ -18,10 +18,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -30,10 +28,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.utap.data.*
 import dev.utap.ui.*
@@ -76,8 +74,8 @@ private val destinations = listOf(
 
 @Composable private fun BrandMark() {
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(36.dp).background(colors.primaryContainer, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-        Icon(painterResource(R.drawable.ic_utap_mark), null, Modifier.size(24.dp), tint = colors.onPrimaryContainer)
+    Box(Modifier.requiredSize(34.dp).clip(RoundedCornerShape(10.dp)).background(colors.primaryContainer), contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.ic_utap_mark), null, Modifier.requiredSize(22.dp), tint = colors.onPrimaryContainer)
     }
 }
 
@@ -87,7 +85,6 @@ private val destinations = listOf(
     var selected by rememberSaveable { mutableStateOf<Long?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var composeRequest by rememberSaveable { mutableStateOf(false) }
-    var about by remember { mutableStateOf(false) }
     var showWebInspector by remember { mutableStateOf(false) }
     var criteria by rememberSaveable(stateSaver = RequestFilterSaver) { mutableStateOf(RequestFilter()) }
     var preparingExport by remember { mutableStateOf(false) }
@@ -116,16 +113,15 @@ private val destinations = listOf(
     }
 
     val colors = MaterialTheme.colorScheme
-    LaunchedEffect(state.message) {
-        if (state.message.isNotEmpty()) { about = false }
-    }
 
     if (composeRequest) ReplayDialog(packet = null) { composeRequest = false }
     if (showWebInspector) WebInspectorDialog(state, vm) { showWebInspector = false }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val wide = maxWidth >= 700.dp
-        val detailWidth = (maxWidth * .4f).coerceIn(280.dp, 480.dp)
+        val sideBySideDetail = maxWidth >= 900.dp
+        val detailWidth = (maxWidth * .4f).coerceIn(360.dp, 480.dp)
+        val margin = if (wide) 20.dp else 16.dp
         val packet = state.packets.firstOrNull { it.id == selected }
         Scaffold(
             containerColor = colors.surface,
@@ -136,36 +132,37 @@ private val destinations = listOf(
                         NavigationBarItem(
                             selected = page == i,
                             onClick = { if (page != i) selected = null; page = i },
-                            icon = { Icon(if (page == i) item.filled else item.outlined, null, Modifier.size(22.dp)) },
+                            icon = { Icon(if (page == i) item.filled else item.outlined, null, Modifier.requiredSize(22.dp)) },
                             label = { Text(item.name, style = MaterialTheme.typography.labelMedium) },
                         )
                     }
                 }
             },
             topBar = {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = if (wide) 24.dp else 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BrandMark()
-                    Text("uTap", style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, letterSpacing = (-.5).sp), modifier = Modifier.weight(1f))
-                    if (preparingExport) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    IconButton(onClick = { composeRequest = true }) {
-                        Icon(Icons.AutoMirrored.Outlined.Send, "新建 OkHttp 请求", tint = colors.onSurfaceVariant)
-                    }
-                    Box {
+                TopAppBar(
+                    title = { Text("uTap", style = MaterialTheme.typography.titleLarge) },
+                    navigationIcon = { BrandMark() },
+                    modifier = Modifier.padding(horizontal = margin - 4.dp),
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
+                    actions = {
+                        if (preparingExport) CircularProgressIndicator(Modifier.requiredSize(18.dp), strokeWidth = 2.dp)
+                        IconButton(onClick = { composeRequest = true }) {
+                            Icon(Icons.AutoMirrored.Outlined.Send, "新建 OkHttp 请求", Modifier.requiredSize(22.dp))
+                        }
                         IconButton(onClick = { showWebInspector = true }) {
-                            Icon(Icons.Outlined.Computer, if (state.webInspectorRunning) "电脑大屏协同，运行中" else "电脑大屏协同", Modifier.size(21.dp), tint = if (state.webInspectorRunning) LocalUTapColors.current.success else colors.onSurfaceVariant)
+                            BadgedBox(badge = {
+                                if (state.webInspectorRunning) Badge(containerColor = LocalUTapColors.current.success)
+                            }) {
+                                Icon(
+                                    Icons.Outlined.Computer,
+                                    if (state.webInspectorRunning) "电脑大屏协同，运行中" else "电脑大屏协同",
+                                    Modifier.requiredSize(22.dp),
+                                )
+                            }
                         }
-                        if (state.webInspectorRunning) {
-                            Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(8.dp).background(LocalUTapColors.current.success, CircleShape))
-                        }
-                    }
-                    IconButton(onClick = { about = true }) {
-                        Icon(Icons.AutoMirrored.Outlined.HelpOutline, "使用说明", Modifier.size(21.dp), tint = colors.onSurfaceVariant)
-                    }
-                }
+                    },
+                )
             },
         ) { padding ->
             Row(Modifier.fillMaxSize().padding(padding)) {
@@ -175,72 +172,73 @@ private val destinations = listOf(
                             NavigationRailItem(
                                 selected = page == i,
                                 onClick = { if (page != i) selected = null; page = i },
-                                icon = { Icon(if (page == i) item.filled else item.outlined, null, Modifier.size(22.dp)) },
+                                icon = { Icon(if (page == i) item.filled else item.outlined, null, Modifier.requiredSize(22.dp)) },
                                 label = { Text(item.name, style = MaterialTheme.typography.labelMedium) },
                                 modifier = Modifier.padding(vertical = 4.dp),
                             )
                         }
-                        SmallLabel("v${BuildConfig.VERSION_NAME}", Modifier.padding(vertical = 12.dp))
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight().padding(start = if (wide) 12.dp else 14.dp, end = if (wide) 24.dp else 14.dp, top = if (wide) 12.dp else 4.dp)) {
-                    AnimatedContent(page, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "navigation") { current ->
-                        when (current) {
-                            0 -> CaptureScreen(
-                                state = state,
-                                vm = vm,
-                                wide = wide,
-                                selected = selected,
-                                onPacket = { selected = it.id },
-                                onExport = { packets, format ->
-                                    if (!preparingExport) {
-                                        preparingExport = true
-                                        scope.launch {
-                                            try {
-                                                val ts = System.currentTimeMillis()
-                                                when (format) {
-                                                    ExportFormat.HAR -> {
-                                                        exportLabel = "HAR 1.2"
-                                                        exportSnapshot = withContext(Dispatchers.Default) { vm.exportHar(packets) }
-                                                        exportDoc.launch("utap-$ts.har")
+                Box(Modifier.weight(1f).fillMaxHeight().padding(top = if (wide) 12.dp else 4.dp)) {
+                    AnimatedContent(page, modifier = Modifier.fillMaxSize(), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "navigation") { current ->
+                        Box(Modifier.fillMaxSize().padding(horizontal = if (current == 0) 0.dp else margin)) {
+                            when (current) {
+                                0 -> CaptureScreen(
+                                    state = state,
+                                    vm = vm,
+                                    wide = wide,
+                                    selected = selected,
+                                    onPacket = { selected = it.id },
+                                    onExport = { packets, format ->
+                                        if (!preparingExport) {
+                                            preparingExport = true
+                                            scope.launch {
+                                                try {
+                                                    val ts = System.currentTimeMillis()
+                                                    when (format) {
+                                                        ExportFormat.HAR -> {
+                                                            exportLabel = "HAR 1.2"
+                                                            exportSnapshot = withContext(Dispatchers.Default) { vm.exportHar(packets) }
+                                                            exportDoc.launch("utap-$ts.har")
+                                                        }
+                                                        ExportFormat.JSON -> {
+                                                            exportLabel = "JSON"
+                                                            exportSnapshot = withContext(Dispatchers.Default) { vm.exportJson(packets) }
+                                                            exportDoc.launch("utap-$ts.json")
+                                                        }
                                                     }
-                                                    ExportFormat.JSON -> {
-                                                        exportLabel = "JSON"
-                                                        exportSnapshot = withContext(Dispatchers.Default) { vm.exportJson(packets) }
-                                                        exportDoc.launch("utap-$ts.json")
-                                                    }
+                                                } catch (e: Exception) {
+                                                    snackbar.showSnackbar("准备导出失败：${e.message}")
+                                                } finally {
+                                                    preparingExport = false
                                                 }
-                                            } catch (e: Exception) {
-                                                snackbar.showSnackbar("准备导出失败：${e.message}")
-                                            } finally {
-                                                preparingExport = false
                                             }
                                         }
-                                    }
-                                },
-                                onClear = { confirmClear = true },
-                                onToast = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
-                                criteria = criteria,
-                                onCriteria = { criteria = it },
-                            )
-                            1 -> AnalyticsScreen(state, wide) { filter ->
-                                criteria = filter
-                                selected = null
-                                page = 0
+                                    },
+                                    onClear = { confirmClear = true },
+                                    onToast = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                                    criteria = criteria,
+                                    onCriteria = { criteria = it },
+                                )
+                                1 -> AnalyticsScreen(state, wide) { filter ->
+                                    criteria = filter
+                                    selected = null
+                                    page = 0
+                                }
+                                2 -> ToolsScreen(wide = wide)
+                                else -> SettingsScreen(state, vm, wide = wide) { showWebInspector = true }
                             }
-                            2 -> ToolsScreen(wide = wide)
-                            else -> SettingsScreen(state, vm, wide = wide) { showWebInspector = true }
                         }
                     }
                 }
-                if (wide && packet != null && page == 0) {
+                if (sideBySideDetail && packet != null && page == 0) {
                     Surface(Modifier.width(detailWidth).fillMaxHeight().padding(end = 20.dp, top = 12.dp, bottom = 16.dp), color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.extraLarge) {
                         PacketDetail(packet, onClose = { selected = null }, onDomain = onDomain)
                     }
                 }
             }
         }
-        if (packet != null && !wide && page == 0) {
+        if (packet != null && !sideBySideDetail && page == 0) {
             ModalBottomSheet(
                 onDismissRequest = { selected = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -259,13 +257,6 @@ private val destinations = listOf(
         text = { Text("需要保留的数据可先导出 HAR 或 JSON。清空后，正在运行的抓包会继续收集新记录。") },
         confirmButton = { TextButton(onClick = { vm.clear(); selected = null; confirmClear = false }) { Text("清空记录") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
-    )
-    if (about) AlertDialog(
-        onDismissRequest = { about = false },
-        icon = { BrandMark() },
-        title = { Text("开始使用 uTap ${BuildConfig.VERSION_NAME}") },
-        text = { Text("1. 选择目标应用并点击「开始」，探针就绪后将自动冷重启并打开目标应用，确保 HTTP/2 连接完整解码。\n2. 点顶部电脑图标可开启「电脑大屏协同」，在电脑浏览器实时分析、复制 cURL 或导出标准 HAR 1.2。\n3. 在报文详情点「重发」可编辑原请求。点顶栏发送图标可新建 OkHttp 请求。") },
-        confirmButton = { TextButton(onClick = { about = false }) { Text("知道了") } },
     )
     if (state.message.isNotEmpty()) AlertDialog(
         onDismissRequest = vm::dismissMessage,

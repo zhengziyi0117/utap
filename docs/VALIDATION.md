@@ -136,3 +136,11 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
   - Linux 5.10 真机 eBPF verifier 加载新版 `tls_bpf.o`（含 `SSL_set_tlsext_host_name` / `SSL_ctrl` SNI 探针）及真实目标应用 HTTP/2 采集效果（确认「未知目标」明显收敛）；
   - Android 12+ 壁纸变更时的莫奈动态取色与 Android 13+ 桌面主题图标（`<monochrome>`）渲染效果；
   - 合并后的「分析」页在手机/平板宽屏下的双栏布局、点击条目跳转筛选与 OkHttp 界面编辑/新建重发真实外网接口。
+
+## 2026-11-29 · 0.6.1 抓包实况通知
+
+- `:app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:assembleDebug` 全部通过。77 项单测全部通过，0 跳过，0 编译警告。Lint 0 错误，仅有 9 条依赖版本提示。
+- 新增 6 项 JVM 测试覆盖默认关闭自动冷重启、厂商识别、胶囊计数边界、HyperOS 模板与 JSON 转义、挂载提示，以及条数不变时的字节摘要。
+- 本机 API 36.0 SDK 支持 `setShortCriticalText`。抓包服务使用标准 `android.requestPromotedOngoing` extra 请求提升。HyperOS 同时发送 `param_v2.param_island` 与图标，Flyme 同时发送胶囊参数。[Android Live Updates](https://developer.android.com/develop/ui/views/notifications/live-update) · [小米超级岛开发指南](https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2131)
+- 两个 APK 均已核对版本 `0.6.1 (7)`、实况通知权限和启动图标的 `monochrome` 图层。`apksigner verify` 均通过，本地 Release 使用项目回退的 Android Debug 证书。测试提醒广播仅存在于 Debug 包。
+- `adb devices` 设备列表为空，未安装或发声。待真机确认默认启动行为、实况授权状态刷新、各厂商实际升岛与撤岛、静音计时及统计更新，以及桌面莫奈图标效果。
