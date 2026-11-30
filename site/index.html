@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>uTap — Android Root eBPF 免证书 TLS 抓包器</title>
+  <meta name="description" content="免系统 CA、不占 VPN、不注入 Frida 的 Android 内核态 eBPF TLS 抓包器。支持 HTTP/2 HPACK 重组、全屏 Replay、HAR 1.2 与电脑大屏协同。">
+  <meta name="theme-color" content="#F6F8FC">
+  <meta property="og:title" content="uTap — Android Root eBPF 免证书 TLS 抓包器">
+  <meta property="og:description" content="内核态 eBPF 旁路抓取 Android TLS 明文。免装 CA、不占 VPN、不注入 Frida。">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://zhengziyi0117.github.io/utap/">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">跳到内容</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="uTap">
+        <svg class="brand-mark" viewBox="0 0 108 108" width="30" height="30" aria-hidden="true">
+          <rect width="108" height="108" rx="24" fill="#DCE6FF"/>
+          <path fill="#1D4ED8" d="M30,42 A4,4 0 0,1 38,42 V54 A16,16 0 0,0 70,54 V42 A4,4 0 0,1 78,42 V54 A24,24 0 0,1 30,54 Z"/>
+          <path fill="#1D4ED8" d="M43.2,33.6 A18,18 0 0,1 64.8,33.6 A3,3 0 0,1 61.2,38.4 A12,12 0 0,0 46.8,38.4 A3,3 0 0,1 43.2,33.6 Z"/>
+          <path fill="#2563EB" d="M54,44 A6,6 0 0,1 54,56 A6,6 0 0,1 54,44 Z"/>
+        </svg>
+        <span class="brand-name">uTap</span>
+        <span class="brand-ver mono" id="nav-version">v0.6.2</span>
+      </a>
+
+      <nav class="site-nav" aria-label="导航">
+        <a href="#compare" data-i18n="nav_compare">对比</a>
+        <a href="#pipeline" data-i18n="nav_pipeline">原理</a>
+        <a href="#workflow" data-i18n="nav_workflow">双端</a>
+        <a href="#limits" data-i18n="nav_limits">边界</a>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" class="lang-toggle" id="lang-toggle" aria-label="Switch language">EN</button>
+        <a class="btn btn-primary btn-sm" id="nav-download" href="https://github.com/zhengziyi0117/utap/releases/latest" target="_blank" rel="noopener" data-i18n="nav_download">下载 APK</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy reveal">
+          <div class="release-line">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span data-i18n="hero_badge">Android Root eBPF 抓包器</span>
+            <a class="mono release-tag" id="hero-release-link" href="https://github.com/zhengziyi0117/utap/releases/tag/v0.6.2" target="_blank" rel="noopener">v0.6.2</a>
+          </div>
+
+          <h1 data-i18n="hero_title">免证书、不占 VPN<br><span class="nowrap">内核态 TLS 抓包</span></h1>
+
+          <p class="hero-lead" data-i18n="hero_lead">
+            eBPF uprobe 旁路读取明文。不装系统 CA，不注入 Frida，手机直看或一键切电脑大屏。
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary" id="hero-download" href="https://github.com/zhengziyi0117/utap/releases/latest" target="_blank" rel="noopener" data-i18n="hero_cta_download">下载 ARM64 APK</a>
+            <a class="btn btn-secondary" href="https://github.com/zhengziyi0117/utap" target="_blank" rel="noopener" data-i18n="hero_cta_github">GitHub</a>
+          </div>
+
+          <ul class="env-pills mono" aria-label="运行环境">
+            <li>Android 9+</li>
+            <li>arm64-v8a</li>
+            <li>KernelSU / Magisk / APatch</li>
+            <li>non-CO-RE</li>
+          </ul>
+        </div>
+
+        <!-- Interactive Protocol Workbench -->
+        <div class="workbench reveal" aria-label="uTap 交互式协议工作台示意">
+          <div class="wb-topbar">
+            <div class="wb-target">
+              <span class="wb-app-badge" aria-hidden="true">u</span>
+              <code class="mono wb-probe-line" id="wb-probe-line">UID 10311 · APK ELF +0x75341d8 · pid:18420</code>
+            </div>
+            <span class="wb-note" data-i18n="wb_demo_note">交互示意</span>
+          </div>
+
+          <div class="wb-split">
+            <div class="wb-list" role="listbox" aria-label="示例请求" id="wb-list"></div>
+
+            <div class="wb-inspector">
+              <div class="wb-req-summary">
+                <div class="wb-req-line">
+                  <span class="method-pill" id="ins-method">GET</span>
+                  <span class="status-pill" id="ins-status">200</span>
+                  <code class="mono wb-req-url" id="ins-url">https://api.example.net/v2/feed/timeline</code>
+                </div>
+                <div class="wb-req-meta mono" id="ins-meta">H2 · stream #17 · Brotli · 42 ms</div>
+              </div>
+
+              <div class="wb-tabs" role="tablist" aria-label="视图切换">
+                <button type="button" class="wb-tab is-active" role="tab" aria-selected="true" data-tab="body" data-i18n="tab_body">正文</button>
+                <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="headers" data-i18n="tab_headers">请求头</button>
+                <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="conn" data-i18n="tab_conn">连接</button>
+                <button type="button" class="wb-tab" role="tab" aria-selected="false" data-tab="curl" data-i18n="tab_curl">cURL</button>
+              </div>
+
+              <div class="wb-pane" id="wb-pane" tabindex="0"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 1: Compact Comparison Matrix -->
+    <section class="section" id="compare">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="cmp_title">换用旁路 eBPF 的理由</h2>
+        </div>
+
+        <div class="table-wrap" role="region" aria-label="方案对比" tabindex="0">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th scope="col"></th>
+                <th scope="col" data-i18n="cmp_proxy">代理 / VPN<span class="th-sub">Charles · Reqable</span></th>
+                <th scope="col">Frida<span class="th-sub" data-i18n="cmp_frida_sub">动态注入</span></th>
+                <th scope="col">eCapture<span class="th-sub">CLI</span></th>
+                <th scope="col" class="col-utap">uTap<span class="th-sub" data-i18n="cmp_utap_sub">原生工作台</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row" data-i18n="cmp_r1">免系统 CA 证书</th>
+                <td class="cell-no" data-i18n="cmp_r1_p">✕ 需信任 CA</td>
+                <td class="cell-mid" data-i18n="cmp_r1_f">△ 写绕过脚本</td>
+                <td class="cell-yes" data-i18n="cmp_yes_cert">✓ 免证书</td>
+                <td class="col-utap cell-yes" data-i18n="cmp_yes_cert">✓ 免证书</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="cmp_r2">不占 VPN 槽位</th>
+                <td class="cell-no" data-i18n="cmp_r2_p">✕ 与代理冲突</td>
+                <td class="cell-yes" data-i18n="cmp_yes_vpn">✓ 共存</td>
+                <td class="cell-yes" data-i18n="cmp_yes_vpn">✓ 共存</td>
+                <td class="col-utap cell-yes" data-i18n="cmp_yes_vpn">✓ 共存</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="cmp_r3">无注入 / 过 Pinning</th>
+                <td class="cell-no" data-i18n="cmp_r3_p">✕ Pinning 断连</td>
+                <td class="cell-no" data-i18n="cmp_r3_f">✕ 易触发风控</td>
+                <td class="cell-yes" data-i18n="cmp_yes_ebpf">✓ 内核旁路</td>
+                <td class="col-utap cell-yes" data-i18n="cmp_yes_ebpf">✓ 内核旁路</td>
+              </tr>
+              <tr>
+                <th scope="row" data-i18n="cmp_r4">移动端 UI + 大屏</th>
+                <td class="cell-yes" data-i18n="cmp_r4_p">✓ 界面成熟</td>
+                <td class="cell-no" data-i18n="cmp_r4_f">✕ 命令行日志</td>
+                <td class="cell-no" data-i18n="cmp_r4_c">✕ 手敲命令</td>
+                <td class="col-utap cell-yes" data-i18n="cmp_r4_u">✓ 选 App 即抓 + Web 大屏</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Three-stage Pipeline -->
+    <section class="section section-tinted" id="pipeline">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="pipe_title">三段数据管线</h2>
+        </div>
+
+        <div class="pipeline-diagram">
+          <svg viewBox="0 0 1000 132" width="1000" height="132" role="img" aria-label="Target App 到 Kernel eBPF 到 TlsStreamParser 到 Local Workbench 的数据流">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" fill="#1D4ED8"/>
+              </marker>
+            </defs>
+
+            <rect x="8" y="16" width="206" height="100" rx="10" fill="#FFFFFF" stroke="#CBD5E6" stroke-width="1.5"/>
+            <text x="24" y="44" fill="#111827" font-size="14" font-weight="600" font-family="'Bricolage Grotesque', 'Noto Sans SC', sans-serif">Target App</text>
+            <text x="24" y="68" fill="#4B566B" font-size="12" font-family="'JetBrains Mono', monospace">Conscrypt / APK .so</text>
+            <text x="24" y="92" fill="#1D4ED8" font-size="11.5" font-family="'JetBrains Mono', monospace">SSL_read(_ex) / write</text>
+
+            <line x1="214" y1="66" x2="256" y2="66" stroke="#1D4ED8" stroke-width="1.75" marker-end="url(#arrow)"/>
+
+            <rect x="262" y="16" width="224" height="100" rx="10" fill="#EEF4FF" stroke="#1D4ED8" stroke-width="1.5"/>
+            <text x="278" y="44" fill="#132F6E" font-size="14" font-weight="600" font-family="'Bricolage Grotesque', 'Noto Sans SC', sans-serif">1. eBPF Uprobe</text>
+            <text x="278" y="68" fill="#203F82" font-size="12" font-family="'JetBrains Mono', monospace">eCapture + libapkprobes</text>
+            <text x="278" y="92" fill="#4B566B" font-size="11.5" font-family="'JetBrains Mono', monospace">ZIP/ELF offset · non-CO-RE</text>
+
+            <line x1="486" y1="66" x2="528" y2="66" stroke="#1D4ED8" stroke-width="1.75" marker-end="url(#arrow)"/>
+
+            <rect x="534" y="16" width="218" height="100" rx="10" fill="#FFFFFF" stroke="#CBD5E6" stroke-width="1.5"/>
+            <text x="550" y="44" fill="#111827" font-size="14" font-weight="600" font-family="'Bricolage Grotesque', 'Noto Sans SC', sans-serif">2. Stream Parser</text>
+            <text x="550" y="68" fill="#4B566B" font-size="12" font-family="'JetBrains Mono', monospace">PID + SSL* + gen</text>
+            <text x="550" y="92" fill="#125438" font-size="11.5" font-family="'JetBrains Mono', monospace">H2 HPACK · H1 · Brotli</text>
+
+            <line x1="752" y1="66" x2="794" y2="66" stroke="#1D4ED8" stroke-width="1.75" marker-end="url(#arrow)"/>
+
+            <rect x="800" y="16" width="192" height="100" rx="10" fill="#FFFFFF" stroke="#CBD5E6" stroke-width="1.5"/>
+            <text x="816" y="44" fill="#111827" font-size="14" font-weight="600" font-family="'Bricolage Grotesque', 'Noto Sans SC', sans-serif">3. Workbench</text>
+            <text x="816" y="68" fill="#4B566B" font-size="12" font-family="'JetBrains Mono', monospace">Replay · HAR 1.2</text>
+            <text x="816" y="92" fill="#125438" font-size="11.5" font-family="'JetBrains Mono', monospace">Web Inspector :8899</text>
+          </svg>
+        </div>
+
+        <ol class="pipeline-steps">
+          <li class="pipe-step">
+            <span class="step-num mono">1</span>
+            <h3 data-i18n="p1_title">原地挂载系统与 APK 内置库</h3>
+            <p data-i18n="p1_desc">按 ZIP 与 ELF 偏移直接挂载 <code>libssl.so</code>，不修改或解包目标 APK。</p>
+          </li>
+
+          <li class="pipe-step">
+            <span class="step-num mono">2</span>
+            <h3 data-i18n="p2_title">按连接隔离 HTTP/2 与 HTTP/1.1</h3>
+            <p data-i18n="p2_desc">独立维护双向 HPACK 动态表，按 <code>stream</code> 关联请求响应与真实耗时。</p>
+          </li>
+
+          <li class="pipe-step">
+            <span class="step-num mono">3</span>
+            <h3 data-i18n="p3_title">自动解压、结构预览与重发</h3>
+            <p data-i18n="p3_desc">支持 Brotli、JSON 树、gRPC / Protobuf 预览及保留 301/302 的全屏 Replay。</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- Section 3: Mobile & Desktop Visual Cards -->
+    <section class="section" id="workflow">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="wf_title">手机单兵，随时切上电脑大屏</h2>
+        </div>
+
+        <div class="workflow-grid">
+          <div class="wf-panel">
+            <h3 data-i18n="wf_mobile_title">原生 Material 3 与多厂商灵动岛</h3>
+
+            <div class="island-showcase">
+              <div class="island-controls" role="group" aria-label="厂商灵动岛切换">
+                <button type="button" class="chip is-active" data-vendor="hyperos">HyperOS</button>
+                <button type="button" class="chip" data-vendor="coloros">ColorOS</button>
+                <button type="button" class="chip" data-vendor="originos">OriginOS</button>
+                <button type="button" class="chip" data-vendor="flyme">Flyme</button>
+                <button type="button" class="chip" data-vendor="android">Live Update</button>
+              </div>
+
+              <div class="island-stage">
+                <div class="island-pill" id="island-pill">
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path fill="#93C5FD" d="M3.6,7.8 A1.4,1.4 0 0,1 6.4,7.8 V12 A5.6,5.6 0 0,0 17.6,12 V7.8 A1.4,1.4 0 0,1 20.4,7.8 V12 A8.4,8.4 0 0,1 3.6,12 Z"/>
+                    <path fill="#93C5FD" d="M8.22,4.86 A6.3,6.3 0 0,1 15.78,4.86 A1.05,1.05 0 0,1 14.52,6.54 A4.2,4.2 0 0,0 9.48,6.54 A1.05,1.05 0 0,1 8.22,4.86 Z"/>
+                    <path fill="#FFFFFF" d="M12,8.5 A2.1,2.1 0 0,1 12,12.7 A2.1,2.1 0 0,1 12,8.5 Z"/>
+                  </svg>
+                  <span class="island-app" id="island-app">uTap · Example App</span>
+                  <span class="island-count mono" id="island-count">146条</span>
+                </div>
+                <p class="island-caption mono" id="island-caption">HyperOS 焦点通知 · 146 条 · 1.64 MB</p>
+              </div>
+            </div>
+
+            <div class="tag-row">
+              <span data-i18n="tag_uid">按 UID 精准过滤</span>
+              <span data-i18n="tag_relaunch">一键冷重启重建 HPACK</span>
+              <span data-i18n="tag_replay">全屏编辑重发</span>
+              <span data-i18n="tag_monet">Monet 动态取色</span>
+            </div>
+          </div>
+
+          <div class="wf-panel">
+            <h3 data-i18n="wf_web_title">Web Inspector 电脑大屏协同</h3>
+
+            <div class="web-card">
+              <div class="web-card-row">
+                <div>
+                  <span class="web-label" data-i18n="web_lan_label">局域网直连</span>
+                  <code class="mono web-value">http://192.168.1.24:8899</code>
+                </div>
+                <div class="web-token-box">
+                  <span class="web-label" data-i18n="web_token_label">6 位口令</span>
+                  <code class="mono web-token">482917</code>
+                </div>
+              </div>
+
+              <div class="cmd-block">
+                <div class="cmd-head">
+                  <span data-i18n="web_usb_label">USB 转发</span>
+                  <button type="button" class="copy-btn" data-copy="adb forward tcp:8899 tcp:8899" data-i18n="btn_copy">复制</button>
+                </div>
+                <pre class="mono"><code>adb forward tcp:8899 tcp:8899</code></pre>
+              </div>
+            </div>
+
+            <div class="tag-row">
+              <span data-i18n="tag_3pane">实时三栏查包</span>
+              <span data-i18n="tag_har">标准 HAR 1.2 导出</span>
+              <span data-i18n="tag_local">纯本地零上传</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Compact Quick Start + Boundaries -->
+    <section class="section section-tinted" id="limits">
+      <div class="container limits-grid">
+        <div>
+          <h2 data-i18n="qs_title">三步上手</h2>
+          <ol class="qs-compact">
+            <li data-i18n="qs_1">从 Releases 安装 arm64 APK</li>
+            <li data-i18n="qs_2">授予 Root 与通知权限</li>
+            <li data-i18n="qs_3">选定目标 App，点按开始捕获</li>
+          </ol>
+
+          <div class="qs-actions">
+            <a class="btn btn-primary" id="footer-download" href="https://github.com/zhengziyi0117/utap/releases/latest" target="_blank" rel="noopener" data-i18n="hero_cta_download">下载 ARM64 APK</a>
+            <a class="btn btn-secondary" href="https://github.com/zhengziyi0117/utap/blob/main/README.md" target="_blank" rel="noopener" data-i18n="btn_readme">本地构建文档</a>
+          </div>
+        </div>
+
+        <aside class="boundary-col" aria-label="已知边界">
+          <h2 data-i18n="bnd_title">已知边界</h2>
+          <ul class="boundary-compact">
+            <li data-i18n="bnd_1">暂不覆盖 QUIC / HTTP/3、静态剥离符号库（部分 Cronet / Flutter）与 Go TLS</li>
+            <li data-i18n="bnd_2">单次调用 192 KB · 单向正文 512 KB · 解压 1 MB · 内存 2,000 条（超限明确标注）</li>
+            <li data-i18n="bnd_3">暂不支持 WebSocket 帧解码，不修改系统 SELinux 与锁屏省电策略</li>
+          </ul>
+          <a class="inline-doc-link" href="https://github.com/zhengziyi0117/utap/blob/main/docs/VALIDATION.md" target="_blank" rel="noopener" data-i18n="link_validation">查看真机验证记录 (VALIDATION.md)</a>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 108 108" width="22" height="22" aria-hidden="true">
+          <rect width="108" height="108" rx="24" fill="#DCE6FF"/>
+          <path fill="#1D4ED8" d="M30,42 A4,4 0 0,1 38,42 V54 A16,16 0 0,0 70,54 V42 A4,4 0 0,1 78,42 V54 A24,24 0 0,1 30,54 Z"/>
+          <path fill="#1D4ED8" d="M43.2,33.6 A18,18 0 0,1 64.8,33.6 A3,3 0 0,1 61.2,38.4 A12,12 0 0,0 46.8,38.4 A3,3 0 0,1 43.2,33.6 Z"/>
+          <path fill="#2563EB" d="M54,44 A6,6 0 0,1 54,56 A6,6 0 0,1 54,44 Z"/>
+        </svg>
+        <span class="brand-name">uTap</span>
+        <span class="footer-sep">·</span>
+        <span class="footer-copy" data-i18n="footer_note">开源本地调试工具（eCapture · cilium/ebpf · Brotli）</span>
+      </div>
+
+      <div class="footer-links">
+        <a href="https://github.com/zhengziyi0117/utap" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/zhengziyi0117/utap/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/zhengziyi0117/utap/blob/main/docs/VALIDATION.md" target="_blank" rel="noopener">Validation</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
