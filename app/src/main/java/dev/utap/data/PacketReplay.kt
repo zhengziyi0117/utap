@@ -66,14 +66,7 @@ object PacketReplay {
 
     fun fromPacket(p: Packet): ReplayRequest {
         val method = p.method.uppercase().takeIf { it in methods } ?: "GET"
-        val scheme = p.requestHeaders.lineSequence().map(String::trim)
-            .firstOrNull { it.startsWith(":scheme:", ignoreCase = true) }
-            ?.substring(":scheme:".length)?.trim()?.lowercase().orEmpty().ifBlank { "https" }
-        val url = when {
-            p.path.startsWith("http://", true) || p.path.startsWith("https://", true) -> p.path
-            p.host.isBlank() || p.host == "未知目标" -> ""
-            else -> "$scheme://${p.host}/${p.path.removePrefix("/")}"
-        }
+        val url = PacketActions.url(p)
         val raw = runCatching { decodeBytes(p.requestBodyBase64) }.getOrNull()
         val prepared = raw?.takeIf { it.isNotEmpty() }?.let { BodyPreview.prepare(it, p.requestHeaders) }
         // A multipart upload or a misleading text MIME type may contain bytes a text editor cannot round-trip.

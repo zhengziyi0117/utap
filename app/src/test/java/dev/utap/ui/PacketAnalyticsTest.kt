@@ -3,6 +3,7 @@ package dev.utap.ui
 import androidx.compose.runtime.saveable.SaverScope
 import dev.utap.data.BodyKind
 import dev.utap.data.Packet
+import dev.utap.data.RequestOrder
 import dev.utap.data.RequestFilter
 import org.junit.Assert.*
 import org.junit.Test
@@ -45,6 +46,26 @@ class PacketAnalyticsTest {
 
         assertEquals(listOf(BodyKind.IMAGE.name, BodyKind.JSON.name), stats.kinds.map { it.key })
         assertEquals(listOf(1, 1), stats.kinds.map { it.count })
+    }
+
+    @Test fun captureGroupsUseLatestTimestampEvenWhenChildrenAreOldestFirst() {
+        val packets = listOf(first.copy(timestamp = 10), second.copy(timestamp = 30), third.copy(timestamp = 20))
+        val filter = RequestFilter(order = RequestOrder.OLDEST)
+        val groups = groupCapturePackets(filter.apply(packets), filter.order)
+        assertEquals(listOf("example.org", "other.example"), groups.map { it.domain })
+        assertEquals(listOf(1L, 2L), groups.first().rows.map { it.id })
+        assertTrue(groups.first().hasIssues)
+    }
+
+    @Test fun captureGroupsRankBySumOfVisibleBytesAndOmitFilteredIssues() {
+        val packets = listOf(first, second.copy(status = 200, truncated = false), third.copy(bytes = 220, status = 200),
+            first.copy(id = 4, bytes = 5000, status = 500))
+        val filter = RequestFilter(order = RequestOrder.SIZE, statuses = setOf(2))
+        val groups = groupCapturePackets(filter.apply(packets), filter.order)
+        assertEquals(listOf("example.org", "other.example"), groups.map { it.domain })
+        assertEquals(listOf(260L, 220L), groups.map { it.bytes })
+        assertFalse(groups.first().hasIssues)
+        assertTrue(groups.last().hasIssues)
     }
 
     @Test fun emptyAndUnmeasuredCapturesHaveNoAverageLatency() {

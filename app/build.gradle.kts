@@ -12,8 +12,8 @@ android {
         applicationId = "dev.utap"
         minSdk = 28
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.6.1"
+        versionCode = 8
+        versionName = "0.6.2"
     }
     signingConfigs {
         create("release") {

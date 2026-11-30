@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package dev.utap.ui
 
 import android.Manifest
@@ -6,26 +8,36 @@ import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import dev.utap.data.CaptureConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
-private data class InstalledApp(val packageName: String,val label: String,val uid: Int,val system: Boolean)
-@Composable fun AppPicker(config: CaptureConfig,onSelect: (String,String) -> Unit,onClose: () -> Unit) {
+private data class InstalledApp(val packageName: String, val label: String, val system: Boolean)
+
+@Composable
+fun AppPicker(config: CaptureConfig, onSelect: (String, String) -> Unit, onClose: () -> Unit) {
     val context=LocalContext.current
     var apps by remember { mutableStateOf<List<InstalledApp>?>(null) }
-    var viaRoot by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -48,40 +60,113 @@ private data class InstalledApp(val packageName: String,val label: String,val ui
                     names.mapNotNull {pkg -> runCatching {pm.getApplicationInfo(pkg,0)}.getOrNull()}
                 } finally {process.destroy()}
             }
-            val found=candidates.filter {pm.checkPermission(Manifest.permission.INTERNET,it.packageName)==PackageManager.PERMISSION_GRANTED}
-                .map {a -> InstalledApp(a.packageName,pm.getApplicationLabel(a).toString(),a.uid,a.flags and ApplicationInfo.FLAG_SYSTEM!=0)}
+            candidates.filter {pm.checkPermission(Manifest.permission.INTERNET,it.packageName)==PackageManager.PERMISSION_GRANTED}
+                .map {a -> InstalledApp(a.packageName,pm.getApplicationLabel(a).toString(),a.flags and ApplicationInfo.FLAG_SYSTEM!=0)}
                 .distinctBy {it.packageName}.sortedWith(compareBy<InstalledApp> {it.system}.thenBy {it.label.lowercase()})
-            found to restricted
-        } }.onSuccess { apps=it.first;viaRoot=it.second }.onFailure { error=it.message ?: "无法读取应用列表" }
+        } }.onSuccess { apps=it }.onFailure { error=it.message ?: "无法读取应用列表" }
     }
-    Dialog(onDismissRequest=onClose) {
-        Surface(shape=MaterialTheme.shapes.extraLarge,modifier=Modifier.widthIn(max=560.dp).fillMaxWidth().fillMaxHeight(.85f)) {
-            Column(Modifier.padding(20.dp)) {
-                Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text("选择抓包应用",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-                    IconButton(onClick=onClose) { Icon(Icons.Outlined.Close,"关闭应用选择") }
+    val colors = MaterialTheme.colorScheme
+    val filtered = remember(apps, query) {
+        apps.orEmpty().filter { it.label.contains(query, true) || it.packageName.contains(query, true) }
+    }
+    fun select(packageName: String, label: String) {
+        onSelect(packageName, label)
+        onClose()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surfaceContainerLow,
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(horizontal = 20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("选择目标应用", style = MaterialTheme.typography.titleLarge)
+                if (apps != null) {
+                    Surface(shape = CircleShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
+                        Text("${filtered.size}", Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelMedium)
+                    }
                 }
-                SmallLabel("按应用 UID 捕获，包含该 UID 的主进程和子进程。")
-                OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(vertical=12.dp),singleLine=true,placeholder={Text("搜索应用名或包名")},leadingIcon={Icon(Icons.Outlined.Search,null)})
-                ListItem(headlineContent={Text("全部应用")},supportingContent={Text("捕获已挂载 TLS 库的应用")},leadingContent={RadioButton(config.targetPackage.isBlank(),{onSelect("","");onClose()})},modifier=Modifier.fillMaxWidth(),trailingContent={TextButton(onClick={onSelect("","");onClose()}) {Text("选择")}})
-                HorizontalDivider()
-                if(apps==null && error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
-                val filtered=apps.orEmpty().filter { query.isBlank() || "${it.label} ${it.packageName}".contains(query,true) }
-                if(apps!=null) SmallLabel("${filtered.size} 个匹配应用${if(viaRoot) " · 已通过 Root 读取" else ""}",Modifier.padding(vertical=8.dp))
-                if(apps!=null && filtered.isEmpty()) Text("未找到应用，请检查名称或包名",style=MaterialTheme.typography.bodySmall)
-                LazyColumn(Modifier.weight(1f)) {
-                    items(filtered,key={it.packageName}) { a ->
-                        Surface(onClick={onSelect(a.packageName,a.label);onClose()}) {
-                            Row(Modifier.fillMaxWidth().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                                AppAvatar(a.label,40.dp,a.packageName)
-                                Column(Modifier.weight(1f)) { Text(a.label,maxLines=1,overflow=TextOverflow.Ellipsis); SmallLabel(a.packageName); SmallLabel("UID ${a.uid}") }
-                                RadioButton(config.targetPackage==a.packageName,{onSelect(a.packageName,a.label);onClose()})
-                            }
+            }
+            Spacer(Modifier.height(16.dp))
+            PickerSearchField(query, { query = it }, "搜索应用名或包名")
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(Modifier.fillMaxWidth().weight(1f).selectableGroup(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().selectable(
+                            selected = config.targetPackage.isBlank(), role = Role.RadioButton,
+                            onClick = { select("", "") },
+                        ).heightIn(min = 60.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.Apps, null, tint = colors.primary)
                         }
+                        Text("全部应用", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        RadioButton(selected = config.targetPackage.isBlank(), onClick = null)
+                    }
+                    HorizontalDivider(color = colors.outlineVariant)
+                }
+                when {
+                    error.isNotBlank() -> item { Text(error, Modifier.padding(vertical = 16.dp), color = colors.error) }
+                    apps == null -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    filtered.isEmpty() -> item { SmallLabel("未找到匹配的应用", Modifier.padding(vertical = 16.dp)) }
+                }
+                items(filtered, key = { it.packageName }) { app ->
+                    val selected = config.targetPackage == app.packageName
+                    Row(
+                        Modifier.fillMaxWidth().selectable(
+                            selected = selected, role = Role.RadioButton, onClick = { select(app.packageName, app.label) },
+                        ).padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AppAvatar(app.label, 38.dp, app.packageName)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(app.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            SmallLabel(app.packageName, maxLines = 1)
+                        }
+                        RadioButton(selected = selected, onClick = null)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun PickerSearchField(
+    query: String,
+    onChange: (String) -> Unit,
+    hint: String,
+    action: @Composable () -> Unit = {},
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth(), shape = CircleShape, color = colors.surfaceContainerHigh) {
+        BasicTextField(
+            value = query, onValueChange = onChange, singleLine = true,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = hint },
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+            cursorBrush = SolidColor(colors.primary), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            decorationBox = { input ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(start = 16.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Search, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                    Box(Modifier.weight(1f)) {
+                        if (query.isEmpty()) SmallLabel(hint, maxLines = 1)
+                        input()
+                    }
+                    action()
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onChange("") }, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Outlined.Close, "清空搜索", Modifier.size(18.dp))
+                        }
+                    }
+                }
+            },
+        )
     }
 }

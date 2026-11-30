@@ -6,7 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,14 +19,16 @@ import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -36,110 +39,76 @@ import dev.utap.data.*
 
 enum class ExportFormat { HAR, JSON }
 
+internal class CaptureDomainGroup(val domain: String, val rows: List<Packet>) {
+    val bytes = rows.sumOf { it.bytes }
+    val latest = rows.maxOf { it.timestamp }
+    val hasIssues = rows.any(RequestFilter::hasIssue)
+}
+
+internal fun groupCapturePackets(filtered: List<Packet>, order: RequestOrder): List<CaptureDomainGroup> {
+    val groups = filtered.groupBy { RequestFilter.domain(it.host) }.map { (domain, rows) ->
+        CaptureDomainGroup(domain, rows)
+    }
+    val byLatest = compareByDescending<CaptureDomainGroup> { it.latest }.thenBy { it.domain }
+    val comparator = if (order == RequestOrder.SIZE) compareByDescending<CaptureDomainGroup> { it.bytes }.then(byLatest) else byLatest
+    return groups.sortedWith(comparator)
+}
+
+private val ExpandedDomainsSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable fun CaptureScreen(
-    state: UiState,
-    vm: CaptureViewModel,
+    source: List<Packet>,
+    filtered: List<Packet>,
+    captureActive: Boolean,
+    paused: Boolean,
+    onTogglePause: () -> Unit,
     wide: Boolean,
     selected: Long?,
     onPacket: (Packet) -> Unit,
-    onExport: (List<Packet>, ExportFormat) -> Unit,
+    onReplay: (Packet) -> Unit,
+    onCopyUrl: (Packet) -> Unit,
+    onCopyCurl: (Packet) -> Unit,
+    onDomain: (String, Boolean) -> Unit,
+    onExport: (ExportFormat) -> Unit,
+    preparingExport: Boolean,
     onClear: () -> Unit,
-    onToast: (String) -> Unit,
     criteria: RequestFilter,
     onCriteria: (RequestFilter) -> Unit,
 ) {
     var domainPicker by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
-    var picker by remember { mutableStateOf(false) }
     var exportMenu by remember { mutableStateOf(false) }
-    var showLibs by remember { mutableStateOf(false) }
-    var frozen by remember { mutableStateOf<List<Packet>?>(null) }
+    var groupByDomain by rememberSaveable { mutableStateOf(false) }
+    var expandedDomains by rememberSaveable(stateSaver = ExpandedDomainsSaver) { mutableStateOf(emptySet<String>()) }
+    val groups = remember(filtered, criteria.order, groupByDomain) {
+        if (groupByDomain) groupCapturePackets(filtered, criteria.order) else emptyList()
+    }
+    val totalBytes = remember(filtered) { filtered.sumOf { it.bytes } }
     val margin = if (wide) 20.dp else 16.dp
-    val running = state.status == CaptureState.RUNNING
-    val starting = state.status == CaptureState.STARTING
-    val locked = running || starting
     val colors = MaterialTheme.colorScheme
-    LaunchedEffect(state.packets.isEmpty()) { if (state.packets.isEmpty()) frozen = null }
-    val snapshot = frozen ?: state.packets
-    val source = remember(snapshot, state.config.targetPackage) { state.packetsForTarget(snapshot) }
-    val filtered = remember(source, criteria) { criteria.apply(source) }
     if (domainPicker) DomainPicker(source, criteria, onCriteria) { domainPicker = false }
     if (advanced) AdvancedFilters(criteria, onCriteria) { advanced = false }
-    if (picker) AppPicker(state.config, vm::selectApp) { picker = false }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(start = margin, end = margin, bottom = 12.dp),
-                color = colors.surfaceContainerLow,
-                shape = RoundedCornerShape(20.dp),
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val target = state.config.targetPackage
-                    val targetName = if (target.isBlank()) "全部应用" else state.config.targetLabel.ifBlank { target }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = !locked, onClickLabel = "选择目标应用") { picker = true }
-                                .padding(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (target.isNotBlank()) AppAvatar(targetName, 32.dp, target)
-                            else Box(
-                                Modifier.requiredSize(32.dp).background(colors.primaryContainer, RoundedCornerShape(8.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Outlined.Apps, null, Modifier.requiredSize(20.dp), tint = colors.onPrimaryContainer)
-                            }
-                            Text(targetName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (!locked) Icon(Icons.Outlined.ExpandMore, null, Modifier.requiredSize(18.dp), tint = colors.onSurfaceVariant)
-                        }
-                        if (running && target.isNotBlank()) {
-                            FilledTonalIconButton(onClick = {
-                                vm.relaunchTarget { result ->
-                                    onToast(if (result.isSuccess) "已冷重启目标应用" else "重启失败：${result.exceptionOrNull()?.message}")
-                                }
-                            }) { Icon(Icons.Outlined.RestartAlt, "冷重启目标应用", Modifier.requiredSize(20.dp)) }
-                        }
-                        Button(
-                            onClick = vm::toggle,
-                            colors = if (locked) ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
-                                else ButtonDefaults.buttonColors(),
-                        ) { Text(if (starting) "挂载中" else if (running) "停止" else "开始", maxLines = 1) }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatusDot(running)
-                        val totalBytes = remember(state.packets) { state.packets.sumOf { it.bytes } }
-                        SmallLabel(
-                            when (state.status) {
-                                CaptureState.RUNNING -> "%02d:%02d · ${state.packets.size} 条 · ${formatBytes(totalBytes)}".format(state.elapsed / 60, state.elapsed % 60)
-                                CaptureState.STARTING -> "正在挂载探针…"
-                                CaptureState.ERROR -> "引擎异常"
-                                CaptureState.IDLE -> "就绪 · ${state.packets.size} 条"
-                            }, Modifier.weight(1f), maxLines = 1,
-                        )
-                        if (state.attachedLibs.isNotEmpty()) {
-                            Surface(onClick = { showLibs = !showLibs }, color = colors.secondaryContainer, shape = CircleShape) {
-                                Text("${state.attachedLibs.size} 库", Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        if (running && target.isBlank()) {
-                            TextButton(onClick = vm::testRequest, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("自检") }
-                        }
-                    }
-                    if (showLibs && state.attachedLibs.isNotEmpty()) SmallLabel(state.attachedLibs.joinToString(" · "))
-                    if (state.testResult.isNotBlank()) SmallLabel(state.testResult)
-                }
-            }
-        }
+    val requestRow: @Composable (Packet) -> Unit = { packet ->
+        PacketRow(packet, wide, selected == packet.id,
+            onClick = { onPacket(packet) }, onReplay = { onReplay(packet) },
+            onCopyUrl = { onCopyUrl(packet) }, onCopyCurl = { onCopyCurl(packet) },
+            onOnlyDomain = { onDomain(packet.host, false) }, onExcludeDomain = { onDomain(packet.host, true) })
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
         stickyHeader {
             Surface(color = colors.surface) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = margin)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(start = margin, end = margin, top = 4.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     CaptureSearch(criteria, onCriteria, onAdvanced = { advanced = true })
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = groupByDomain, onClick = { groupByDomain = !groupByDomain },
+                            leadingIcon = { Icon(Icons.Outlined.Dns, null, Modifier.requiredSize(16.dp)) },
+                            label = { Text("按域名") },
+                        )
                         if (criteria.app.isNotBlank()) {
                             val label = remember(source, criteria.app) {
                                 source.firstOrNull { it.packageName == criteria.app }?.app?.takeIf { it.isNotBlank() } ?: criteria.app
@@ -163,20 +132,21 @@ enum class ExportFormat { HAR, JSON }
                         FilterChip(criteria.onlyIssues, { onCriteria(criteria.copy(onlyIssues = !criteria.onlyIssues)) }, label = { Text("异常") })
                         if (criteria != RequestFilter()) TextButton(onClick = { onCriteria(RequestFilter()) }) { Text("重置") }
                     }
-                    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SmallLabel("${filtered.size} 条${if (frozen != null) " · 已暂停" else ""}", Modifier.weight(1f), maxLines = 1)
-                        val action = Modifier.size(width = 48.dp, height = 36.dp)
-                        IconButton(onClick = { frozen = if (frozen == null) state.packets else null }, modifier = action) {
-                            Icon(if (frozen == null) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                if (frozen == null) "暂停显示" else "恢复实时显示", Modifier.requiredSize(20.dp))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SmallLabel("${filtered.size} 条 · ${formatBytes(totalBytes)}${if (paused) " · 已暂停" else ""}", Modifier.weight(1f), maxLines = 1)
+                        val action = Modifier.size(width = 48.dp, height = 32.dp)
+                        IconButton(onClick = onTogglePause, modifier = action) {
+                            Icon(if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                                if (paused) "恢复实时显示" else "暂停实时显示", Modifier.requiredSize(20.dp))
                         }
                         Box {
-                            IconButton(onClick = { exportMenu = true }, enabled = filtered.isNotEmpty(), modifier = action) {
-                                Icon(Icons.Outlined.FileDownload, "导出筛选结果", Modifier.requiredSize(20.dp))
+                            IconButton(onClick = { exportMenu = true }, enabled = filtered.isNotEmpty() && !preparingExport, modifier = action) {
+                                if (preparingExport) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Outlined.FileDownload, "导出筛选结果", Modifier.requiredSize(20.dp))
                             }
                             DropdownMenu(expanded = exportMenu, onDismissRequest = { exportMenu = false }) {
-                                DropdownMenuItem(text = { Text("导出 HAR 1.2") }, onClick = { exportMenu = false; onExport(filtered, ExportFormat.HAR) })
-                                DropdownMenuItem(text = { Text("导出 JSON") }, onClick = { exportMenu = false; onExport(filtered, ExportFormat.JSON) })
+                                DropdownMenuItem(text = { Text("导出 HAR 1.2") }, onClick = { exportMenu = false; onExport(ExportFormat.HAR) })
+                                DropdownMenuItem(text = { Text("导出 JSON") }, onClick = { exportMenu = false; onExport(ExportFormat.JSON) })
                             }
                         }
                         IconButton(onClick = onClear, enabled = source.isNotEmpty(), modifier = action) {
@@ -192,17 +162,59 @@ enum class ExportFormat { HAR, JSON }
                 if (source.isEmpty()) "暂无抓包记录" else "暂无匹配记录",
                 when {
                     source.isNotEmpty() -> "试试其他关键词，或重置筛选"
-                    frozen != null -> "恢复实时显示以查看新记录"
-                    locked -> "操作目标应用以产生请求"
-                    else -> "选择目标应用后点击开始"
+                    paused -> "恢复实时显示以查看新记录"
+                    captureActive -> "操作目标应用以产生请求"
+                    else -> "点击右下角「开始抓包」"
                 },
             )
         }
-        items(filtered, key = { it.id }) { p ->
-            Column(Modifier.animateItem()) {
-                PacketRow(p, wide, p.id == selected) { onPacket(p) }
-                HorizontalDivider(color = colors.outlineVariant, thickness = .5.dp)
+        if (groupByDomain) {
+            groups.forEach { group ->
+                val expanded = group.domain in expandedDomains
+                item(key = "domain:${group.domain}", contentType = "domain") {
+                    DomainGroupRow(group, expanded, margin, Modifier.animateItem()) {
+                        expandedDomains = if (expanded) expandedDomains - group.domain else expandedDomains + group.domain
+                    }
+                }
+                if (expanded) packetRows(group.rows, indented = true, requestRow)
             }
+        } else packetRows(filtered, indented = false, requestRow)
+    }
+}
+
+@Composable private fun DomainGroupRow(
+    group: CaptureDomainGroup, expanded: Boolean, margin: Dp, modifier: Modifier, onClick: () -> Unit,
+) {
+    val first = group.rows.first()
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (expanded) "收起域名" else "展开域名", onClick = onClick)
+            .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .padding(horizontal = margin, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AppAvatar(first.app, 32.dp, first.packageName)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(first.host.ifBlank { "未知目标" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallLabel("${group.rows.size} 条 · ${formatBytes(group.bytes)}", maxLines = 1)
+                if (group.hasIssues) Icon(Icons.Outlined.WarningAmber, "含异常请求", Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
+            }
+        }
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
+            Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+    }
+}
+
+private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, content: @Composable (Packet) -> Unit) {
+    itemsIndexed(rows, key = { _, packet -> packet.id }, contentType = { _, _ -> "request" }) { index, packet ->
+        val colors = MaterialTheme.colorScheme
+        val indent = if (indented) Modifier.background(colors.surfaceContainerLow.copy(alpha = .45f)).padding(start = 16.dp) else Modifier
+        Column(Modifier.animateItem().then(indent)) {
+            content(packet)
+            if (index < rows.lastIndex) HorizontalDivider(
+                Modifier.padding(start = 64.dp, end = 16.dp), color = colors.outlineVariant.copy(alpha = .5f), thickness = .5.dp,
+            )
         }
     }
 }

@@ -144,3 +144,10 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
 - 本机 API 36.0 SDK 支持 `setShortCriticalText`。抓包服务使用标准 `android.requestPromotedOngoing` extra 请求提升。HyperOS 同时发送 `param_v2.param_island` 与图标，Flyme 同时发送胶囊参数。[Android Live Updates](https://developer.android.com/develop/ui/views/notifications/live-update) · [小米超级岛开发指南](https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2131)
 - 两个 APK 均已核对版本 `0.6.1 (7)`、实况通知权限和启动图标的 `monochrome` 图层。`apksigner verify` 均通过，本地 Release 使用项目回退的 Android Debug 证书。测试提醒广播仅存在于 Debug 包。
 - `adb devices` 设备列表为空，未安装或发声。待真机确认默认启动行为、实况授权状态刷新、各厂商实际升岛与撤岛、静音计时及统计更新，以及桌面莫奈图标效果。
+
+## 2026-11-30 · 0.6.2 抓包页交互
+
+- 指定的 `:app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:assembleDebug` 全部通过。79 项单测通过，0 失败、0 跳过。新增两项验证域名归并、组内顺序、最近请求排序，以及筛选后的组总字节和异常标记。
+- Kotlin / Compose 编译警告为 0。Lint 为 0 错误、9 条既有版本提示，其中 8 条为依赖更新、1 条为 Gradle 更新。
+- Debug 和 Release APK 均已核对为 `0.6.2 (8)`，签名校验通过。本地 Release 使用项目回退的 Android Debug 证书。测试提醒广播仅见于 Debug 清单。
+- `adb devices -l` 设备列表为空，未安装或发声。顶栏选应用、悬浮按钮启停真实抓包、域名展开、长按触感与菜单操作仍待真机验收。

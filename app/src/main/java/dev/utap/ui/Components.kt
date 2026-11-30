@@ -3,39 +3,45 @@ package dev.utap.ui
 import android.content.ClipData
 import android.graphics.Canvas as BitmapCanvas
 import android.graphics.drawable.Drawable
-import androidx.compose.animation.core.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
 import androidx.core.graphics.createBitmap
 import dev.utap.CaptureViewModel
 import dev.utap.UiState
 import dev.utap.data.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -144,14 +150,6 @@ internal fun drawableToSquareBitmap(drawable: Drawable, sizePx: Int = 96): Image
         color = ink, style = MaterialTheme.typography.labelSmall, maxLines = 1)
 }
 
-@Composable fun StatusDot(active: Boolean) {
-    val opacity = if (active) {
-        val transition = rememberInfiniteTransition(label = "capture")
-        transition.animateFloat(.5f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse").value
-    } else 1f
-    Box(Modifier.size(7.dp).alpha(opacity).background(if (active) LocalUTapColors.current.success else MaterialTheme.colorScheme.outline, CircleShape))
-}
-
 @Composable fun Metric(label: String, value: String, modifier: Modifier = Modifier, unit: String = "") {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
         SmallLabel(label)
@@ -193,108 +191,181 @@ internal fun drawableToSquareBitmap(drawable: Drawable, sizePx: Int = 96): Image
     }
 }
 
+@Composable internal fun ActionMenuItem(
+    label: String, icon: ImageVector, dismiss: () -> Unit, enabled: Boolean = true, onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) }, enabled = enabled,
+        onClick = { dismiss(); onClick() },
+    )
+}
+
 @Composable fun PacketRow(packet: Packet, wide: Boolean, selected: Boolean, onClick: () -> Unit) {
+    PacketRow(packet, wide, selected, onClick, onReplay = null)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable fun PacketRow(
+    packet: Packet, wide: Boolean, selected: Boolean, onClick: () -> Unit,
+    onReplay: (() -> Unit)? = null, onCopyUrl: (() -> Unit)? = null, onCopyCurl: (() -> Unit)? = null,
+    onOnlyDomain: (() -> Unit)? = null, onExcludeDomain: (() -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
-    val hasIssue = RequestFilter.hasIssue(packet)
-    Surface(onClick = onClick, color = if (selected) colors.secondaryContainer.copy(alpha = .45f) else colors.surface) {
+    val typography = MaterialTheme.typography
+    val haptic = LocalHapticFeedback.current
+    var menuExpanded by remember(packet.id) { mutableStateOf(false) }
+    val hasRequestActions = onReplay != null || onCopyUrl != null || onCopyCurl != null
+    val hasDomainActions = onOnlyDomain != null || onExcludeDomain != null
+    Box {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = if (wide) 20.dp else 16.dp, vertical = 14.dp),
+            Modifier.fillMaxWidth()
+                .background(if (selected) colors.secondaryContainer.copy(alpha = .45f) else Color.Transparent)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClickLabel = "请求快捷操作",
+                    hapticFeedbackEnabled = false,
+                    onLongClick = if (hasRequestActions || hasDomainActions) ({
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuExpanded = true
+                    }) else null,
+                )
+                .padding(start = 16.dp, end = if (wide) 20.dp else 16.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AppAvatar(packet.app, size = 36.dp, packageName = packet.packageName)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Tag(packet.method, methodColor(packet.method))
-                    Text(
-                        packet.host,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (hasIssue) Icon(Icons.Outlined.WarningAmber, "请求异常", Modifier.requiredSize(15.dp), tint = LocalUTapColors.current.warning)
+                    Text(packet.host, Modifier.weight(1f, fill = false), style = typography.titleSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (RequestFilter.hasIssue(packet)) {
+                        Icon(Icons.Outlined.WarningAmber, "请求异常", Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
+                    }
                 }
-                Text(
-                    packet.path.substringBefore('?') + if (packet.path.contains('?')) " ?…" else "",
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(packet.method, style = typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+                    Text(packet.path.substringBefore('?') + if ('?' in packet.path) "?…" else "",
+                        style = typography.bodySmall.copy(fontFamily = Mono), color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             Column(Modifier.widthIn(max = if (wide) 152.dp else 128.dp),
                 horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (packet.status != null) Tag(packet.status.toString(), statusColor(packet.status))
-                else Tag(packet.direction)
+                packet.status?.let { Tag(it.toString(), statusColor(it)) } ?: Tag(packet.direction)
                 SmallLabel(buildString {
                     append(formatBytes(packet.bytes))
-                    packet.durationMs?.let { append(" · ${it}ms") } ?: append(" · ${timeOf(packet.timestamp)}")
+                    append(" · ")
+                    append(packet.durationMs?.let { "${it}ms" } ?: timeOf(packet.timestamp))
                 }, maxLines = 1)
+            }
+        }
+        if (hasRequestActions || hasDomainActions) {
+            val dismiss = { menuExpanded = false }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = dismiss) {
+                onReplay?.let { ActionMenuItem("编辑重发", Icons.Outlined.Replay, dismiss, onClick = it) }
+                onCopyUrl?.let { ActionMenuItem("复制 URL", Icons.Outlined.Link, dismiss, onClick = it) }
+                onCopyCurl?.let { ActionMenuItem("复制 cURL", Icons.Outlined.Terminal, dismiss, onClick = it) }
+                if (hasRequestActions && hasDomainActions) HorizontalDivider()
+                onOnlyDomain?.let { ActionMenuItem("只看此域名", Icons.Outlined.FilterAlt, dismiss, onClick = it) }
+                onExcludeDomain?.let { ActionMenuItem("排除此域名", Icons.Outlined.Block, dismiss, onClick = it) }
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable fun WebInspectorDialog(state: UiState, vm: CaptureViewModel, onClose: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    var copied by remember { mutableStateOf("") }
+    var copied by remember(state.webInspectorToken) { mutableStateOf("") }
+    LaunchedEffect(copied) {
+        if (copied.isNotEmpty()) {
+            delay(1800)
+            copied = ""
+        }
+    }
     fun copy(label: String, value: String) {
         scope.launch {
             clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, value)))
             copied = label
         }
     }
-    val colors = MaterialTheme.colorScheme
-    Dialog(onDismissRequest = onClose) {
-        Surface(color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Computer, null, Modifier.requiredSize(22.dp), tint = colors.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Text("电脑大屏协同", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "关闭", Modifier.requiredSize(22.dp)) }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (state.webInspectorRunning) "服务运行中 · 端口 ${state.webInspectorPort}" else "服务未启动", style = MaterialTheme.typography.titleMedium)
-                        SmallLabel(if (state.webInspectorRunning) "已启用 6 位口令保护" else "开启后仅在本地网络监听")
-                    }
-                    Switch(checked = state.webInspectorRunning, onCheckedChange = { vm.toggleWebInspector() })
-                }
-                if (state.webInspectorRunning) {
-                    val port = state.webInspectorPort
-                    val token = state.webInspectorToken
-                    val primaryHost = state.webInspectorHosts.firstOrNull()
-                    HorizontalDivider(color = colors.outlineVariant)
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SmallLabel("本次访问口令")
-                        Text(token, style = MaterialTheme.typography.headlineMedium.copy(fontFamily = Mono, letterSpacing = 4.sp), color = colors.primary)
-                        if (primaryHost != null) {
-                            val lanUrl = "http://$primaryHost:$port/?token=$token"
-                            HorizontalDivider(color = colors.outlineVariant)
-                            SmallLabel("同 Wi-Fi 浏览器直连")
-                            Text(lanUrl, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono))
-                            OutlinedButton(onClick = { copy("局域网链接", lanUrl) }, modifier = Modifier.fillMaxWidth()) {
-                                Icon(if (copied == "局域网链接") Icons.Outlined.Check else Icons.Outlined.ContentCopy, null, Modifier.requiredSize(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (copied == "局域网链接") "已复制局域网链接" else "复制局域网链接")
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("电脑大屏协同", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Switch(checked = state.webInspectorRunning, onCheckedChange = { vm.toggleWebInspector() },
+                    modifier = Modifier.semantics { contentDescription = "电脑大屏协同" })
+            }
+            if (state.webInspectorRunning) {
+                val port = state.webInspectorPort
+                val token = state.webInspectorToken
+                Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            SmallLabel("访问口令")
+                            SelectionContainer {
+                                Text(token, Modifier.horizontalScroll(rememberScrollState()), maxLines = 1,
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontFamily = Mono, letterSpacing = 3.sp))
                             }
                         }
-                        HorizontalDivider(color = colors.outlineVariant)
-                        val adbCmd = "adb forward tcp:$port tcp:$port"
-                        val localUrl = "http://127.0.0.1:$port/?token=$token"
-                        SmallLabel("USB 线连电脑（ADB 转发）")
-                        Text("$adbCmd\n$localUrl", style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono))
-                        OutlinedButton(onClick = { copy("ADB 命令", "$adbCmd && open '$localUrl'") }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(if (copied == "ADB 命令") Icons.Outlined.Check else Icons.Outlined.Terminal, null, Modifier.requiredSize(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (copied == "ADB 命令") "已复制 ADB 打开命令" else "复制 ADB 转发命令")
+                        val usbAddressLabel = "USB 浏览器地址"
+                        Surface(
+                            onClick = { copy(usbAddressLabel, "http://127.0.0.1:$port/?token=$token") },
+                            modifier = Modifier.semantics { contentDescription = "复制 USB 浏览器地址，端口 $port" },
+                            color = colors.secondaryContainer, shape = CircleShape,
+                        ) {
+                            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(if (copied == usbAddressLabel) Icons.Outlined.Check else Icons.Outlined.Link, null, Modifier.size(16.dp))
+                                Text(":$port", style = MaterialTheme.typography.labelLarge.copy(fontFamily = Mono))
+                            }
                         }
                     }
                 }
+                Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
+                    Column {
+                        state.webInspectorHosts.firstOrNull()?.let { host ->
+                            val lanUrl = "http://$host:$port/?token=$token"
+                            InspectorCopyRow("局域网直连", lanUrl, copied == "局域网直连") { copy("局域网直连", lanUrl) }
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant.copy(alpha = 0.5f))
+                        }
+                        val command = "adb forward tcp:$port tcp:$port"
+                        InspectorCopyRow("USB ADB 转发", command, copied == "USB ADB 转发") { copy("USB ADB 转发", command) }
+                    }
+                }
+            } else {
+                Text("局域网或 USB 连接电脑浏览器查看流量、搜索与导出 HAR",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                FilledTonalButton(onClick = { vm.toggleWebInspector() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                    Text("开启协同")
+                }
             }
+        }
+    }
+}
+
+@Composable private fun InspectorCopyRow(title: String, value: String, copied: Boolean, onCopy: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(value, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = colors.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = onCopy) {
+            Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                if (copied) "已复制$title" else "复制$title", Modifier.size(20.dp))
         }
     }
 }

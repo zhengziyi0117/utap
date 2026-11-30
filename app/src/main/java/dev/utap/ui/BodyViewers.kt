@@ -1,6 +1,7 @@
 package dev.utap.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
 import android.graphics.BitmapFactory
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -10,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -20,10 +22,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.utap.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -45,68 +56,167 @@ import java.io.ByteArrayInputStream
 }
 
 @Composable fun FieldList(fields: List<BodyPreview.Field>) {
-    if(fields.isEmpty()) SmallLabel("没有参数")
-    fields.take(200).forEach {field ->
-        Column(Modifier.fillMaxWidth().padding(vertical=6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            SelectionContainer {Text(field.name,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)}
-            SelectionContainer {Text(field.value,style=MaterialTheme.typography.bodySmall.copy(fontFamily=Mono))}
-            HorizontalDivider(Modifier.padding(top=6.dp))
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
+        FieldRows(fields)
+    }
+}
+
+@Composable internal fun FieldRows(fields: List<BodyPreview.Field>) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        if (fields.isEmpty()) SmallLabel("没有字段", Modifier.padding(vertical = 8.dp))
+        fields.take(200).forEachIndexed { index, field ->
+            if (index > 0) HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
+            SelectionContainer {
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (field.name.isNotEmpty()) Text(field.name, style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                    Text(field.value, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono))
+                }
+            }
+        }
+        if (fields.size > 200) SmallLabel("仅预览前 200 项", Modifier.padding(vertical = 8.dp))
+    }
+}
+
+private data class JsonRow(val path: String, val label: String, val value: Any?, val depth: Int)
+
+private fun jsonSize(value: Any?) = when (value) {
+    is JSONObject -> value.length()
+    is JSONArray -> value.length()
+    else -> 0
+}
+
+private fun jsonChildren(value: Any?): Sequence<Pair<String, Any?>> = when (value) {
+    is JSONObject -> value.keys().asSequence().map { it to value.opt(it) }
+    is JSONArray -> (0 until value.length()).asSequence().map { it.toString() to value.opt(it) }
+    else -> emptySequence()
+}
+
+private fun childPath(path: String, key: String) = "$path/${key.replace("~", "~0").replace("/", "~1")}"
+
+private fun expandTwoLevels(root: Any): Set<String> {
+    val paths = mutableSetOf("$")
+    fun collect(value: Any?, path: String, remaining: Int) {
+        for ((key, child) in jsonChildren(value).take(500)) {
+            if (paths.size >= 200) break
+            if (jsonSize(child) == 0) continue
+            val next = childPath(path, key)
+            paths += next
+            if (remaining > 1) collect(child, next, remaining - 1)
         }
     }
-    if(fields.size>200) SmallLabel("预览前 200 个字段，可切换文本查看完整保留内容")
+    collect(root, "$", 2)
+    return paths
 }
 
 @Composable private fun JsonTree(text: String) {
-    val root=remember(text) {runCatching {JSONTokener(text).nextValue()}.getOrNull()}
-    if(root !is JSONObject && root !is JSONArray) {CodeBlock(text,"");return}
-    var expanded by remember(text) {mutableStateOf(setOf("$"))}
-    var copiedPath by remember {mutableStateOf("")}
-    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val root = remember(text) { runCatching { JSONTokener(text).nextValue() }.getOrNull() }
+    if (root !is JSONObject && root !is JSONArray) {
+        CodeBlock(text, "")
+        return
+    }
+    val colors = MaterialTheme.colorScheme
+    val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    data class RowData(val path: String,val name: String,val value: Any?,val depth: Int)
-    fun collectDepth(value: Any?,path: String,depth: Int,maxDepth: Int,out: MutableSet<String>) {
-        if(depth>maxDepth || out.size>=200) return
-        when(value) {
-            is JSONObject -> { out+=path; value.keys().asSequence().take(50).forEach {k -> collectDepth(value.opt(k),"$path/${k.replace("~","~0").replace("/","~1")}",depth+1,maxDepth,out)} }
-            is JSONArray -> { out+=path; (0 until minOf(value.length(),50)).forEach {i -> collectDepth(value.opt(i),"$path/$i",depth+1,maxDepth,out)} }
+    var expanded by remember(text) { mutableStateOf(setOf("$")) }
+    var copiedPath by remember(text) { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedPath) {
+        if (copiedPath != null) {
+            delay(1800)
+            copiedPath = null
         }
     }
-    val rows=remember(text,expanded) {
-        val rows=mutableListOf<RowData>()
-        fun walk(value: Any?,name: String,path: String,depth: Int) {
-            if(rows.size>=1000 || depth>24) return
-            rows+=RowData(path,name,value,depth)
-            if(path !in expanded) return
-            when(value) {
-                is JSONObject -> value.keys().asSequence().take(500).forEach {key ->walk(value.opt(key),key,"$path/${key.replace("~","~0").replace("/","~1")}",depth+1)}
-                is JSONArray -> (0 until minOf(value.length(),500)).forEach {i ->walk(value.opt(i),"[$i]","$path/$i",depth+1)}
+    val hasExpandableChildren = remember(root) { jsonChildren(root).take(500).any { jsonSize(it.second) > 0 } }
+    val (rows, limited) = remember(root, expanded) {
+        val visible = mutableListOf<JsonRow>()
+        var limited = false
+        fun visit(value: Any?, label: String, path: String, depth: Int) {
+            visible.add(JsonRow(path, label, value, depth))
+            if (path !in expanded || jsonSize(value) == 0) return
+            if (jsonSize(value) > 500 || depth == 24) limited = true
+            if (depth == 24) return
+            for ((key, child) in jsonChildren(value).take(500)) {
+                if (visible.size >= 1000) {
+                    limited = true
+                    break
+                }
+                visit(child, if (value is JSONArray) "[$key]" else key, childPath(path, key), depth + 1)
             }
         }
-        walk(root,"root","$",0);rows
+        visit(root, "$", "$", 0)
+        visible to limited
     }
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-        SmallLabel(if(copiedPath.isNotBlank()) "已复制值" else "JSON 树 · 点叶子复制值",Modifier.weight(1f))
-        TextButton(onClick={val next=linkedSetOf("$"); collectDepth(root,"$",0,2,next); expanded=next}) {Text("展开 2 层")}
-        TextButton(onClick={expanded=setOf("$")}) {Text("折叠")}
-    }
-    rows.forEach {r ->
-        val branch=r.value is JSONObject || r.value is JSONArray
-        val value=when(val v=r.value) {is JSONObject -> "{ ${v.length()} 个字段 }";is JSONArray -> "[ ${v.length()} 项 ]";is String -> JSONObject.quote(v);else ->v.toString()}
-        Row(Modifier.fillMaxWidth().clickable {
-            if(branch) expanded=if(r.path in expanded) expanded-r.path else expanded+r.path
-            else {
-                val raw = r.value?.toString().orEmpty()
-                scope.launch {
-                    clipboard.setClipEntry(androidx.compose.ui.platform.ClipEntry(android.content.ClipData.newPlainText(r.name,raw)))
-                    copiedPath = r.path
+    Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            rows.forEach { row ->
+                val open = row.path in expanded
+                val branch = jsonSize(row.value) > 0
+                val action = when {
+                    !branch -> "复制值"
+                    open -> "收起节点"
+                    else -> "展开节点"
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.weight(1f).clickable(onClickLabel = action) {
+                            if (branch) {
+                                expanded = if (open) expanded - row.path else expanded + row.path
+                            } else {
+                                scope.launch {
+                                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(row.label, row.value.toString())))
+                                    copiedPath = row.path
+                                }
+                            }
+                        }.semantics {
+                            if (branch) stateDescription = if (open) "已展开" else "已收起"
+                        }.padding(start = (minOf(row.depth, 8) * 12).dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        if (branch) Icon(if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight, null,
+                            Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                        else Spacer(Modifier.width(18.dp))
+                        JsonRowText(row)
+                    }
+                    if (copiedPath == row.path) {
+                        Surface(color = colors.secondaryContainer, shape = MaterialTheme.shapes.small) {
+                            Text("已复制", Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (row.depth == 0 && hasExpandableChildren) {
+                        TextButton(onClick = { expanded = expandTwoLevels(root) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("展开", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = { expanded = emptySet() }, enabled = open, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("收起", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
             }
-        }.padding(start=(minOf(r.depth,8)*12).dp,top=6.dp,bottom=6.dp),verticalAlignment=Alignment.Top) {
-            if(branch) Icon(if(r.path in expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,null,Modifier.size(18.dp)) else Spacer(Modifier.width(18.dp))
-            SelectionContainer {Text("${r.name}: ${value.take(2000)}${if(value.length>2000) "…（切换文本查看）" else ""}",style=MaterialTheme.typography.bodySmall.copy(fontFamily=Mono),color=if(branch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)}
+            if (limited) SmallLabel("树预览已达上限，可切换文本查看")
         }
     }
-    if(rows.size>=1000) SmallLabel("树预览达到 1,000 个节点，可折叠节点或切换文本")
+}
+
+@Composable private fun JsonRowText(row: JsonRow) {
+    val colors = MaterialTheme.colorScheme
+    val styled = remember(row, colors.primary, colors.onSurface, colors.onSurfaceVariant) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Medium)) { append(row.label) }
+            append(": ")
+            val value = when (val v = row.value) {
+                is JSONObject -> "{ ${v.length()} }"
+                is JSONArray -> "[ ${v.length()} ]"
+                is String -> JSONObject.quote(v)
+                else -> v.toString()
+            }
+            val ink = if (row.value is JSONObject || row.value is JSONArray) colors.onSurfaceVariant else colors.onSurface
+            withStyle(SpanStyle(color = ink)) {
+                append(value.take(2000))
+                if (value.length > 2000) append("…（切换文本查看）")
+            }
+        }
+    }
+    Text(styled, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono))
 }
 
 @Composable private fun RasterPreview(body: PreparedBody) {

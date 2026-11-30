@@ -429,7 +429,11 @@ class CaptureController(private val app: Application) {
     }
 }
 
+internal data class PendingExport(val label: String, val contents: String)
+
 class CaptureViewModel(app: Application) : AndroidViewModel(app) {
+    // The document picker may outlive the Activity. Keep large exports out of saved instance state.
+    internal var pendingExport: PendingExport? = null
     private val controller = (app as UTapApplication).capture
     val state = controller.state
     fun saveConfig(config: CaptureConfig) = controller.saveConfig(config)
