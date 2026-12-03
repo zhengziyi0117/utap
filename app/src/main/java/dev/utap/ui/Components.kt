@@ -1,9 +1,12 @@
 package dev.utap.ui
 
 import android.content.ClipData
+import android.graphics.BitmapFactory
 import android.graphics.Canvas as BitmapCanvas
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -16,12 +19,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -41,6 +48,8 @@ import androidx.core.graphics.createBitmap
 import dev.utap.CaptureViewModel
 import dev.utap.UiState
 import dev.utap.data.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -200,6 +209,46 @@ internal fun drawableToSquareBitmap(drawable: Drawable, sizePx: Int = 96): Image
     )
 }
 
+private val thumbnailCache = android.util.LruCache<Long, ImageBitmap>(32)
+
+@Composable
+private fun rememberResponseThumbnail(packet: Packet): ImageBitmap? {
+    val body = packet.responseBodyBase64
+    if (body.isBlank() || RequestFilter.responseKind(packet) != BodyKind.IMAGE) return null
+    val cached = thumbnailCache.get(packet.id)
+    return key(packet.id, body.length) {
+        val thumbnail by produceState<ImageBitmap?>(initialValue = cached, key1 = packet.id, key2 = body.length) {
+            if (cached == null) {
+                value = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val bytes = Base64.getDecoder().decode(body)
+                        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                        val longest = maxOf(options.outWidth, options.outHeight)
+                        if (longest <= 0) return@runCatching null
+                        options.inJustDecodeBounds = false
+                        options.inSampleSize = Integer.highestOneBit((longest / 72).coerceAtLeast(1))
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()?.also {
+                            thumbnailCache.put(packet.id, it)
+                        }
+                    }.getOrNull()
+                }
+            }
+        }
+        thumbnail
+    }
+}
+
+internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
+    BodyKind.JSON, BodyKind.XML, BodyKind.HTML, BodyKind.NDJSON, BodyKind.SSE -> kind.name
+    BodyKind.IMAGE -> "IMG"
+    BodyKind.FORM, BodyKind.MULTIPART -> "FORM"
+    BodyKind.GRPC -> "gRPC"
+    BodyKind.PROTOBUF -> "PB"
+    BodyKind.BINARY -> "BIN"
+    BodyKind.TEXT, null -> null
+}
+
 @Composable fun PacketRow(packet: Packet, wide: Boolean, selected: Boolean, onClick: () -> Unit) {
     PacketRow(packet, wide, selected, onClick, onReplay = null)
 }
@@ -209,22 +258,48 @@ internal fun drawableToSquareBitmap(drawable: Drawable, sizePx: Int = 96): Image
     packet: Packet, wide: Boolean, selected: Boolean, onClick: () -> Unit,
     onReplay: (() -> Unit)? = null, onCopyUrl: (() -> Unit)? = null, onCopyCurl: (() -> Unit)? = null,
     onOnlyDomain: (() -> Unit)? = null, onExcludeDomain: (() -> Unit)? = null,
+    highlight: HighlightColor? = null,
+    dimmedAsRead: Boolean = false,
+    isFavorited: Boolean = false,
+    multiSelectMode: Boolean = false,
+    checked: Boolean = false,
+    onToggleCheck: (() -> Unit)? = null,
+    onToggleFavorite: (() -> Unit)? = null,
+    onSetHighlight: ((HighlightColor?) -> Unit)? = null,
+    onEnterMultiSelect: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    onBlockDomain: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val haptic = LocalHapticFeedback.current
     var menuExpanded by remember(packet.id) { mutableStateOf(false) }
     val hasRequestActions = onReplay != null || onCopyUrl != null || onCopyCurl != null
-    val hasDomainActions = onOnlyDomain != null || onExcludeDomain != null
+    val hasDomainActions = onOnlyDomain != null || onExcludeDomain != null || onBlockDomain != null
+    val hasMarkActions = onToggleFavorite != null || onSetHighlight != null
+    val hasSelectionActions = onEnterMultiSelect != null || onDelete != null
+    val menuEnabled = !multiSelectMode && (hasRequestActions || hasDomainActions || hasMarkActions || hasSelectionActions)
+    val highlightColors = highlight?.let { highlightStripeAndTint(it) }
+    val background = if (selected) colors.secondaryContainer.copy(alpha = .45f) else highlightColors?.second ?: Color.Transparent
+    val textModifier = if (dimmedAsRead) Modifier.alpha(.60f) else Modifier
+    val thumbnail = rememberResponseThumbnail(packet)
+    val kindLabel = shortKindLabel(RequestFilter.responseKind(packet) ?: RequestFilter.requestKind(packet))
     Box {
         Row(
             Modifier.fillMaxWidth()
-                .background(if (selected) colors.secondaryContainer.copy(alpha = .45f) else Color.Transparent)
+                .background(background)
+                .drawBehind {
+                    highlightColors?.let { (stripe, _) ->
+                        val width = 3.dp.toPx()
+                        val start = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
+                        drawRect(stripe, Offset(start, 0f), Size(width, size.height))
+                    }
+                }
                 .combinedClickable(
-                    onClick = onClick,
+                    onClick = if (multiSelectMode) onToggleCheck ?: onClick else onClick,
                     onLongClickLabel = "请求快捷操作",
                     hapticFeedbackEnabled = false,
-                    onLongClick = if (hasRequestActions || hasDomainActions) ({
+                    onLongClick = if (menuEnabled) ({
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         menuExpanded = true
                     }) else null,
@@ -233,25 +308,34 @@ internal fun drawableToSquareBitmap(drawable: Drawable, sizePx: Int = 96): Image
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            AppAvatar(packet.app, size = 36.dp, packageName = packet.packageName)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (multiSelectMode) Checkbox(checked = checked, onCheckedChange = null)
+            else AppAvatar(packet.app, size = 36.dp, packageName = packet.packageName)
+            Column(textModifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(packet.host, Modifier.weight(1f, fill = false), style = typography.titleSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (isFavorited) Icon(Icons.Filled.Star, "已收藏", Modifier.size(14.dp), tint = LocalUTapColors.current.warning)
                     if (RequestFilter.hasIssue(packet)) {
                         Icon(Icons.Outlined.WarningAmber, "请求异常", Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(packet.method, style = typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+                    Tag(packet.method, methodColor(packet.method))
                     Text(packet.path.substringBefore('?') + if ('?' in packet.path) "?…" else "",
                         style = typography.bodySmall.copy(fontFamily = Mono), color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Column(Modifier.widthIn(max = if (wide) 152.dp else 128.dp),
+            if (thumbnail != null) {
+                Image(thumbnail, "响应缩略图", Modifier.size(34.dp).clip(MaterialTheme.shapes.extraSmall),
+                    contentScale = ContentScale.Crop)
+            }
+            Column(textModifier.widthIn(max = if (wide) 152.dp else 128.dp),
                 horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                packet.status?.let { Tag(it.toString(), statusColor(it)) } ?: Tag(packet.direction)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    kindLabel?.let { Tag(it, TagTone.Neutral) }
+                    packet.status?.let { Tag(it.toString(), statusColor(it)) } ?: Tag(packet.direction)
+                }
                 SmallLabel(buildString {
                     append(formatBytes(packet.bytes))
                     append(" · ")
@@ -259,15 +343,62 @@ internal fun drawableToSquareBitmap(drawable: Drawable, sizePx: Int = 96): Image
                 }, maxLines = 1)
             }
         }
-        if (hasRequestActions || hasDomainActions) {
+        if (menuEnabled) {
             val dismiss = { menuExpanded = false }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = dismiss) {
+                onToggleFavorite?.let {
+                    ActionMenuItem(if (isFavorited) "取消收藏" else "收藏请求",
+                        if (isFavorited) Icons.Filled.Star else Icons.Outlined.StarOutline, dismiss, onClick = it)
+                }
+                onSetHighlight?.let { setColor ->
+                    Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        HighlightColor.entries.forEach { color ->
+                            val stripe = highlightStripeAndTint(color).first
+                            val border = if (highlight == color) Modifier.border(1.dp, colors.onSurface, CircleShape) else Modifier
+                            Box(Modifier.size(22.dp).clip(CircleShape).background(stripe).then(border)
+                                .clickable { dismiss(); setColor(color) }
+                                .semantics { contentDescription = color.label })
+                        }
+                        IconButton(onClick = { dismiss(); setColor(null) }) {
+                            Icon(Icons.Outlined.FormatColorReset, "清除高亮", Modifier.size(20.dp))
+                        }
+                    }
+                }
                 onReplay?.let { ActionMenuItem("编辑重发", Icons.Outlined.Replay, dismiss, onClick = it) }
                 onCopyUrl?.let { ActionMenuItem("复制 URL", Icons.Outlined.Link, dismiss, onClick = it) }
                 onCopyCurl?.let { ActionMenuItem("复制 cURL", Icons.Outlined.Terminal, dismiss, onClick = it) }
-                if (hasRequestActions && hasDomainActions) HorizontalDivider()
+                if ((hasRequestActions || hasMarkActions) && hasDomainActions) HorizontalDivider()
                 onOnlyDomain?.let { ActionMenuItem("只看此域名", Icons.Outlined.FilterAlt, dismiss, onClick = it) }
                 onExcludeDomain?.let { ActionMenuItem("排除此域名", Icons.Outlined.Block, dismiss, onClick = it) }
+                onBlockDomain?.let { ActionMenuItem("拦截屏蔽此域名", Icons.Outlined.GppBad, dismiss, onClick = it) }
+                if (hasSelectionActions && (hasMarkActions || hasRequestActions || hasDomainActions)) HorizontalDivider()
+                onEnterMultiSelect?.let { ActionMenuItem("多选", Icons.Outlined.CheckBox, dismiss, onClick = it) }
+                onDelete?.let { ActionMenuItem("删除", Icons.Outlined.DeleteOutline, dismiss, onClick = it) }
+            }
+        }
+    }
+}
+
+@Composable fun QrCodeView(text: String, modifier: Modifier = Modifier, size: Dp = 180.dp) {
+    val result = remember(text) { QrCodeEncoder.encode(text) }
+    val matrix = result.getOrNull()
+    if (matrix == null) {
+        Text(result.exceptionOrNull()?.message ?: "二维码生成失败", modifier,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        return
+    }
+    Surface(modifier = modifier, shape = RoundedCornerShape(8.dp), color = Color.White) {
+        Canvas(Modifier.size(size).semantics { contentDescription = "二维码" }) {
+            val module = (this.size.minDimension / (matrix.size + 8)).toInt()
+            val left = ((this.size.width - module * matrix.size) / 2).toInt()
+            val top = ((this.size.height - module * matrix.size) / 2).toInt()
+            val square = Size(module.toFloat(), module.toFloat())
+            for (y in 0 until matrix.size) {
+                for (x in 0 until matrix.size) {
+                    if (matrix[x, y]) drawRect(Color.Black,
+                        Offset((left + x * module).toFloat(), (top + y * module).toFloat()), square)
+                }
             }
         }
     }
@@ -336,6 +467,11 @@ internal fun drawableToSquareBitmap(drawable: Drawable, sizePx: Int = 96): Image
                     Column {
                         state.webInspectorHosts.firstOrNull()?.let { host ->
                             val lanUrl = "http://$host:$port/?token=$token"
+                            Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QrCodeView(lanUrl, size = 164.dp)
+                                SmallLabel("同局域网扫码直连电脑/平板浏览器")
+                            }
                             InspectorCopyRow("局域网直连", lanUrl, copied == "局域网直连") { copy("局域网直连", lanUrl) }
                             HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant.copy(alpha = 0.5f))
                         }

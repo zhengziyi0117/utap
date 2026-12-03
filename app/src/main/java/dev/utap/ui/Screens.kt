@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +38,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.utap.*
 import dev.utap.data.*
 
+import kotlinx.coroutines.launch
+
 enum class ExportFormat { HAR, JSON }
 
 internal class CaptureDomainGroup(val domain: String, val rows: List<Packet>) {
@@ -55,6 +58,8 @@ internal fun groupCapturePackets(filtered: List<Packet>, order: RequestOrder): L
 }
 
 private val ExpandedDomainsSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
+
+private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }, restore = { it.toSet() })
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable fun CaptureScreen(
@@ -75,7 +80,48 @@ private val ExpandedDomainsSaver = listSaver<Set<String>, String>(save = { it.to
     onClear: () -> Unit,
     criteria: RequestFilter,
     onCriteria: (RequestFilter) -> Unit,
+    activeHistorySession: CaptureSessionMeta? = null,
+    onExitHistory: () -> Unit = {},
+    favorites: List<FavoriteItem> = emptyList(),
+    onToggleFavorite: (Packet) -> Unit = {},
+    highlightRules: List<HighlightRule> = emptyList(),
+    manualHighlights: Map<Long, HighlightColor> = emptyMap(),
+    autoMarkRead: Boolean = false,
+    readPacketIds: Set<Long> = emptySet(),
+    onSetManualHighlight: (Long, HighlightColor?) -> Unit = { _, _ -> },
+    onDeletePackets: (Set<Long>) -> Unit = {},
+    onExportPackets: (List<Packet>, ExportFormat) -> Unit = { _, format -> onExport(format) },
+    multiSelectTrigger: Int = 0,
+    onComparePackets: ((Packet, Packet) -> Unit)? = null,
+    onBlockDomain: ((String) -> Unit)? = null,
 ) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var multiSelectMode by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable(stateSaver = SelectedIdsSaver) { mutableStateOf(emptySet<Long>()) }
+    fun finishSelection() {
+        multiSelectMode = false
+        selectedIds = emptySet()
+    }
+    LaunchedEffect(multiSelectTrigger) {
+        if (multiSelectTrigger > 0) {
+            multiSelectMode = !multiSelectMode
+            if (!multiSelectMode) selectedIds = emptySet()
+        }
+    }
+    LaunchedEffect(activeHistorySession?.id, source.isEmpty()) { finishSelection() }
+    val visibleIds = remember(multiSelectMode, filtered) {
+        if (multiSelectMode) filtered.mapTo(mutableSetOf()) { it.id } else emptySet<Long>()
+    }
+    LaunchedEffect(visibleIds) {
+        if (multiSelectMode) selectedIds = selectedIds.intersect(visibleIds)
+    }
+    val favoriteIds = remember(favorites) {
+        buildSet { favorites.forEach { add(it.packetId); add(it.packet.id) } }
+    }
+    val favoriteUuids = remember(favorites) {
+        favorites.mapNotNullTo(mutableSetOf()) { it.packet.nativeUuid.takeIf(String::isNotBlank) }
+    }
     var domainPicker by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var exportMenu by remember { mutableStateOf(false) }
@@ -93,22 +139,52 @@ private val ExpandedDomainsSaver = listSaver<Set<String>, String>(save = { it.to
         PacketRow(packet, wide, selected == packet.id,
             onClick = { onPacket(packet) }, onReplay = { onReplay(packet) },
             onCopyUrl = { onCopyUrl(packet) }, onCopyCurl = { onCopyCurl(packet) },
-            onOnlyDomain = { onDomain(packet.host, false) }, onExcludeDomain = { onDomain(packet.host, true) })
+            onOnlyDomain = { onDomain(packet.host, false) }, onExcludeDomain = { onDomain(packet.host, true) },
+            onBlockDomain = onBlockDomain?.let { cb -> { cb(packet.host) } },
+            highlight = HighlightEngine.resolve(packet, manualHighlights, highlightRules),
+            dimmedAsRead = autoMarkRead && packet.id in readPacketIds,
+            isFavorited = packet.id in favoriteIds || packet.nativeUuid in favoriteUuids,
+            multiSelectMode = multiSelectMode, checked = packet.id in selectedIds,
+            onToggleCheck = { selectedIds = if (packet.id in selectedIds) selectedIds - packet.id else selectedIds + packet.id },
+            onToggleFavorite = { onToggleFavorite(packet) },
+            onSetHighlight = { onSetManualHighlight(packet.id, it) },
+            onEnterMultiSelect = { multiSelectMode = true; selectedIds = setOf(packet.id) },
+            onDelete = { onDeletePackets(setOf(packet.id)) },
+        )
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 96.dp)) {
         stickyHeader {
             Surface(color = colors.surface) {
                 Column(
                     Modifier.fillMaxWidth().padding(start = margin, end = margin, top = 4.dp, bottom = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (activeHistorySession != null) {
+                        Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(14.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Outlined.History, null, Modifier.size(18.dp))
+                                Text("历史会话 · ${activeHistorySession.name}", Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = onExitHistory) { Text("返回实时") }
+                            }
+                        }
+                    }
                     CaptureSearch(criteria, onCriteria, onAdvanced = { advanced = true })
+                    if (criteria.useRegex && criteria.query.isNotBlank() && criteria.regexError.isNotBlank()) {
+                        Text("正则无效：${criteria.regexError}", color = colors.error, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf("全部请求", "域名列表").forEachIndexed { index, label ->
+                            val grouped = index == 1
+                            SegmentedButton(selected = groupByDomain == grouped, onClick = {
+                                if (groupByDomain == grouped) scope.launch { listState.animateScrollToItem(0) }
+                                else groupByDomain = grouped
+                            }, shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = groupByDomain, onClick = { groupByDomain = !groupByDomain },
-                            leadingIcon = { Icon(Icons.Outlined.Dns, null, Modifier.requiredSize(16.dp)) },
-                            label = { Text("按域名") },
-                        )
                         if (criteria.app.isNotBlank()) {
                             val label = remember(source, criteria.app) {
                                 source.firstOrNull { it.packageName == criteria.app }?.app?.takeIf { it.isNotBlank() } ?: criteria.app
@@ -132,10 +208,38 @@ private val ExpandedDomainsSaver = listSaver<Set<String>, String>(save = { it.to
                         FilterChip(criteria.onlyIssues, { onCriteria(criteria.copy(onlyIssues = !criteria.onlyIssues)) }, label = { Text("异常") })
                         if (criteria != RequestFilter()) TextButton(onClick = { onCriteria(RequestFilter()) }) { Text("重置") }
                     }
-                    Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (multiSelectMode) {
+                        Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(14.dp)) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelLarge)
+                                val allSelected = visibleIds.isNotEmpty() && selectedIds == visibleIds
+                                TextButton(onClick = { selectedIds = if (allSelected) emptySet() else visibleIds }) {
+                                    Text(if (allSelected) "清除选择" else "全选")
+                                }
+                                if (onComparePackets != null && selectedIds.size == 2) {
+                                    FilledTonalButton(onClick = {
+                                        val pair = filtered.filter { it.id in selectedIds }.sortedBy { it.timestamp }
+                                        if (pair.size == 2) {
+                                            onComparePackets(pair[0], pair[1])
+                                            finishSelection()
+                                        }
+                                    }) { Text("对比") }
+                                }
+                                IconButton(enabled = selectedIds.isNotEmpty() && !preparingExport, onClick = {
+                                    onExportPackets(filtered.filter { it.id in selectedIds }, ExportFormat.HAR)
+                                }) { Icon(Icons.Outlined.FileDownload, "导出所选 HAR") }
+                                IconButton(enabled = selectedIds.isNotEmpty(), onClick = {
+                                    onDeletePackets(selectedIds)
+                                    finishSelection()
+                                }) { Icon(Icons.Outlined.DeleteOutline, "删除所选请求") }
+                                TextButton(onClick = ::finishSelection) { Text("完成") }
+                            }
+                        }
+                    } else Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
                         SmallLabel("${filtered.size} 条 · ${formatBytes(totalBytes)}${if (paused) " · 已暂停" else ""}", Modifier.weight(1f), maxLines = 1)
                         val action = Modifier.size(width = 48.dp, height = 32.dp)
-                        IconButton(onClick = onTogglePause, modifier = action) {
+                        IconButton(onClick = onTogglePause, enabled = activeHistorySession == null, modifier = action) {
                             Icon(if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
                                 if (paused) "恢复实时显示" else "暂停实时显示", Modifier.requiredSize(20.dp))
                         }
@@ -149,7 +253,7 @@ private val ExpandedDomainsSaver = listSaver<Set<String>, String>(save = { it.to
                                 DropdownMenuItem(text = { Text("导出 JSON") }, onClick = { exportMenu = false; onExport(ExportFormat.JSON) })
                             }
                         }
-                        IconButton(onClick = onClear, enabled = source.isNotEmpty(), modifier = action) {
+                        IconButton(onClick = onClear, enabled = activeHistorySession == null && source.isNotEmpty(), modifier = action) {
                             Icon(Icons.Outlined.DeleteOutline, "清空记录", Modifier.requiredSize(20.dp))
                         }
                     }
@@ -162,6 +266,7 @@ private val ExpandedDomainsSaver = listSaver<Set<String>, String>(save = { it.to
                 if (source.isEmpty()) "暂无抓包记录" else "暂无匹配记录",
                 when {
                     source.isNotEmpty() -> "试试其他关键词，或重置筛选"
+                    activeHistorySession != null -> "此历史会话没有请求"
                     paused -> "恢复实时显示以查看新记录"
                     captureActive -> "操作目标应用以产生请求"
                     else -> "点击右下角「开始抓包」"
@@ -294,15 +399,66 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
                 modifier = Modifier.semantics { contentDescription = "莫奈动态取色" },
             )
         }
+        HorizontalDivider(color = colors.outlineVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("AMOLED 纯黑模式", style = MaterialTheme.typography.titleSmall)
+                SmallLabel("深色模式下使用纯黑背景")
+            }
+            Switch(checked = state.amoledBlack, onCheckedChange = vm::setAmoledBlack,
+                modifier = Modifier.semantics { contentDescription = "AMOLED 纯黑模式" })
+        }
     }
 }
 
-@Composable fun SettingsScreen(state: UiState, vm: CaptureViewModel, wide: Boolean = false, onOpenWebInspector: () -> Unit) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable fun SettingsScreen(
+    state: UiState,
+    vm: CaptureViewModel,
+    wide: Boolean = false,
+    onOpenCryptoRules: (() -> Unit)? = null,
+    onOpenBlockRules: (() -> Unit)? = null,
+    onOpenWebInspector: () -> Unit,
+) {
     var help by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     AdaptiveColumns(wide, Modifier.fillMaxSize(), spacing = 16.dp, primary = {
         PageHeading("设置", compact = true)
         AppearanceSettings(state, vm)
+        SettingsCard {
+            Text("自动保留历史", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                HistoryRetention.entries.forEach { retention ->
+                    FilterChip(state.historyRetention == retention, { vm.setHistoryRetention(retention) }, { Text(retention.label) })
+                }
+            }
+            HorizontalDivider(color = colors.outlineVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("查看后自动标记已读", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Switch(checked = state.autoMarkRead, onCheckedChange = vm::setAutoMarkRead,
+                    modifier = Modifier.semantics { contentDescription = "查看后自动标记已读" })
+            }
+            if (onOpenCryptoRules != null) {
+                HorizontalDivider(color = colors.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("自动解密规则 (AES)", style = MaterialTheme.typography.titleSmall)
+                        SmallLabel("已启用 ${state.cryptoRules.count { it.enabled }} / ${state.cryptoRules.size} 条")
+                    }
+                    FilledTonalButton(onClick = onOpenCryptoRules) { Text("管理") }
+                }
+            }
+            if (onOpenBlockRules != null) {
+                HorizontalDivider(color = colors.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("域名拦截屏蔽 (Root)", style = MaterialTheme.typography.titleSmall)
+                        SmallLabel("${if (state.blockEnabled) "生效中" else "未启用"} · ${state.blockRules.count { it.enabled }} 条规则")
+                    }
+                    FilledTonalButton(onClick = onOpenBlockRules) { Text("管理") }
+                }
+            }
+        }
         SettingsCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -311,6 +467,15 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
                 }
                 Switch(state.autoLaunchTarget, vm::setAutoLaunchTarget,
                     modifier = Modifier.semantics { contentDescription = "自动冷重启目标应用" })
+            }
+            HorizontalDivider(color = colors.outlineVariant)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("抓包时切后台自动画中画", style = MaterialTheme.typography.titleSmall)
+                    SmallLabel("返回桌面或切到目标应用时自动浮窗监控最新请求")
+                }
+                Switch(state.autoPipWhileCapturing, vm::setAutoPipWhileCapturing,
+                    modifier = Modifier.semantics { contentDescription = "抓包时切后台自动画中画" })
             }
             HorizontalDivider(color = colors.outlineVariant)
             LiveNotificationSettings()

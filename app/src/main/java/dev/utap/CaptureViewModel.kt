@@ -2,6 +2,7 @@ package dev.utap
 
 import android.app.Application
 import android.content.Intent
+import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
@@ -9,6 +10,8 @@ import dev.utap.data.*
 import dev.utap.ui.ThemeMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -29,12 +32,30 @@ data class UiState(
     val logTail: String = "",
     val testResult: String = "",
     val attachedLibs: List<String> = emptyList(),
+    val autoPipWhileCapturing: Boolean = false,
     val autoLaunchTarget: Boolean = false,
     val webInspectorRunning: Boolean = false,
     val webInspectorPort: Int = 0,
     val webInspectorToken: String = "",
     val webInspectorHosts: List<String> = emptyList(),
+    val amoledBlack: Boolean = false,
+    val historyRetention: HistoryRetention = HistoryRetention.MANUAL,
+    val historySessions: List<CaptureSessionMeta> = emptyList(),
+    val activeHistorySession: CaptureSessionMeta? = null,
+    val historyPackets: List<Packet> = emptyList(),
+    val favorites: List<FavoriteItem> = emptyList(),
+    val highlightRules: List<HighlightRule> = emptyList(),
+    val manualHighlights: Map<Long, HighlightColor> = emptyMap(),
+    val autoMarkRead: Boolean = false,
+    val readPacketIds: Set<Long> = emptySet(),
+    val cryptoRules: List<CryptoRule> = emptyList(),
+    val blockRules: List<BlockRule> = emptyList(),
+    val blockEnabled: Boolean = false,
+    val blockBusy: Boolean = false,
+    val blockStatus: String = "",
 ) {
+    fun activePackets(): List<Packet> = if (activeHistorySession != null) historyPackets else packets
+
     fun packetsForTarget(source: List<Packet> = packets): List<Packet> =
         if (config.targetPackage.isBlank()) source else source.filter { it.packageName == config.targetPackage }
 }
@@ -52,16 +73,34 @@ class CaptureController(private val app: Application) {
             prefs.getString("targetPackage", "") ?: "",
             prefs.getString("targetLabel", "") ?: "",
         ),
+        amoledBlack = prefs.getBoolean("amoledBlack", false),
+        autoMarkRead = prefs.getBoolean("autoMarkRead", false),
+        historyRetention = HistoryRetention.entries.find { it.name == prefs.getString("historyRetention", null) } ?: HistoryRetention.MANUAL,
+        blockRules = runCatching {
+            BlockRuleCodec.deserialize(prefs.getString("blockRules", null) ?: "[]")
+        }.getOrDefault(emptyList()),
+        cryptoRules = runCatching {
+            RequestCryptoEngine.deserializeRules(prefs.getString("cryptoRules", null) ?: "[]")
+        }.getOrDefault(emptyList()),
+        highlightRules = HighlightEngine.deserializeRules(prefs.getString("highlightRules", null) ?: "[]"),
         themeMode = loadThemeMode(),
         dynamicColor = prefs.getBoolean("dynamicColor", true),
+        autoPipWhileCapturing = prefs.getBoolean("autoPipWhileCapturing", false),
         autoLaunchTarget = prefs.getBoolean("autoLaunchTarget", false),
     ))
     val state = _state.asStateFlow()
+
+    private val domainBlocker = DomainBlockManager()
+    private val blockLock = Mutex()
+    private var blockRequested = false
+    private var blockRevision = 0L
 
     private val root = RootCapture(app)
     private val identities = AppIdentityResolver(app)
     private val packetStore = linkedMapOf<Long, Packet>()
     private val storeLock = Any()
+    // The stream parser can publish later revisions of a packet while capture is running.
+    private val deletedThisRun = mutableSetOf<Long>()
     private val packetsDirty = AtomicBoolean(false)
     private val attachedSet = linkedSetOf<String>()
     private var autoLaunchedThisRun = false
@@ -76,6 +115,11 @@ class CaptureController(private val app: Application) {
     private var lastNotifiedBytes = -1L
     private val bytesSinceTick = AtomicLong(0)
     private var stopping = false
+
+    private val historyStore = CaptureHistoryStore(File(app.filesDir, "history"))
+    private val favoritesStore = FavoritesStore(File(app.filesDir, "favorites.json"))
+    private val historyLock = Any()
+    private val favoritesLock = Any()
 
     private val webInspector = WebInspectorServer(
         statusProvider = {
@@ -92,8 +136,17 @@ class CaptureController(private val app: Application) {
         },
         packetsProvider = { _state.value.packets },
         onClear = { clear() },
-        onExportJson = { exportJson(it) },
+        onExportJson = { encodeSessionJson(it, _state.value, history = null) },
     )
+
+    private var liveMarks = Marks()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshRetention()
+            synchronized(favoritesLock) { runCatching { refreshFavorites() }.onFailure(::storageError) }
+        }
+    }
 
     private fun log(line: String) {
         _state.update { it.copy(logTail = (it.logTail + "\n" + line).takeLast(16000)) }
@@ -110,6 +163,7 @@ class CaptureController(private val app: Application) {
         val identified = identities.identify(p)
         val shouldFlushNow: Boolean
         synchronized(storeLock) {
+            if (identified.id in deletedThisRun) return
             val old = packetStore[identified.id]
             bytesSinceTick.addAndGet((identified.bytes - (old?.bytes ?: 0L)).coerceAtLeast(0L))
             packetStore[identified.id] = identified
@@ -134,10 +188,10 @@ class CaptureController(private val app: Application) {
 
     private fun flushPacketsToUi() {
         packetsDirty.set(false)
-        val snapshot = synchronized(storeLock) {
-            packetStore.values.toList().asReversed()
+        synchronized(storeLock) {
+            val snapshot = packetStore.values.toList().asReversed()
+            _state.update { it.copy(packets = snapshot) }
         }
-        _state.update { it.copy(packets = snapshot) }
     }
 
     private fun recordAttachedLib(line: String) {
@@ -172,7 +226,9 @@ class CaptureController(private val app: Application) {
             putString("targetPackage", config.targetPackage)
             putString("targetLabel", config.targetLabel)
         }
+        val targetChanged = config.targetPackage != _state.value.config.targetPackage
         _state.update { it.copy(config = config) }
+        if (targetChanged && blockRequested) clearBlockRules()
     }
 
     private fun loadThemeMode(): ThemeMode {
@@ -196,18 +252,309 @@ class CaptureController(private val app: Application) {
         _state.update { it.copy(dynamicColor = enabled) }
     }
 
+    fun setAutoPipWhileCapturing(enabled: Boolean) {
+        prefs.edit { putBoolean("autoPipWhileCapturing", enabled) }
+        _state.update { it.copy(autoPipWhileCapturing = enabled) }
+    }
+
     fun setAutoLaunchTarget(enabled: Boolean) {
         prefs.edit { putBoolean("autoLaunchTarget", enabled) }
         _state.update { it.copy(autoLaunchTarget = enabled) }
     }
 
+    fun setAmoledBlack(enabled: Boolean) {
+        prefs.edit { putBoolean("amoledBlack", enabled) }
+        _state.update { it.copy(amoledBlack = enabled) }
+    }
+
+    fun setAutoMarkRead(enabled: Boolean) {
+        prefs.edit { putBoolean("autoMarkRead", enabled) }
+        _state.update { it.copy(autoMarkRead = enabled) }
+    }
+
+    private fun resolveTargetUid(): Int? {
+        val pkg = _state.value.config.targetPackage
+        if (pkg.isBlank()) return null
+        return runCatching { app.packageManager.getApplicationInfo(pkg, 0).uid }
+            .getOrElse { throw IllegalStateException("无法获取目标应用 UID：$pkg", it) }
+    }
+
+    fun saveBlockRules(rules: List<BlockRule>) {
+        val copy = rules.toList()
+        prefs.edit { putString("blockRules", BlockRuleCodec.serialize(copy)) }
+        _state.update { it.copy(blockRules = copy) }
+        if (blockRequested) applyBlockRules()
+    }
+
+    fun addBlockDomain(rawDomain: String): Result<String> = runCatching {
+        require(BlockRuleCodec.isValidDomain(rawDomain)) { "无效域名" }
+        val domain = BlockRuleCodec.normalizeDomain(rawDomain)
+        val rules = _state.value.blockRules
+        val existing = rules.firstOrNull { BlockRuleCodec.normalizeDomain(it.domain) == domain }
+        if (existing == null) {
+            saveBlockRules(rules + BlockRule(id = java.util.UUID.randomUUID().toString(), domain = domain))
+        } else if (!existing.enabled) {
+            saveBlockRules(rules.map { if (it.id == existing.id) it.copy(enabled = true) else it })
+        }
+        domain
+    }
+
+    fun setBlockEnabled(enabled: Boolean) {
+        if (enabled) applyBlockRules() else clearBlockRules()
+    }
+
+    fun applyBlockRules() = updateFirewall(enable = true)
+
+    fun clearBlockRules() = updateFirewall(enable = false)
+
+    private fun updateFirewall(enable: Boolean, clearMessage: String = "已清理 UTAP_BLOCK 防火墙链") {
+        blockRequested = enable
+        val revision = ++blockRevision
+        _state.update { it.copy(blockBusy = true) }
+        viewModelScope.launch {
+            blockLock.withLock {
+                // DNS resolution can outlast a rule edit or a stop request.
+                if (enable && revision != blockRevision) return@withLock
+                var active = false
+                val status = if (enable) {
+                    runCatching { domainBlocker.apply(_state.value.blockRules, resolveTargetUid()).getOrThrow() }
+                        .fold({ report ->
+                            active = report.activeRules > 0
+                            report.summary
+                        }, { "拦截应用失败：${it.message}" })
+                } else {
+                    runCatching { domainBlocker.clear().getOrThrow() }
+                        .fold({ clearMessage }, { "清理失败：${it.message}" })
+                }
+                if (revision == blockRevision) {
+                    blockRequested = active
+                    _state.update { it.copy(blockBusy = false, blockEnabled = active, blockStatus = status) }
+                }
+            }
+        }
+    }
+
+    fun saveCryptoRules(rules: List<CryptoRule>) {
+        val copy = rules.toList()
+        prefs.edit { putString("cryptoRules", RequestCryptoEngine.serializeRules(copy)) }
+        _state.update { it.copy(cryptoRules = copy) }
+    }
+
+    fun saveHighlightRules(rules: List<HighlightRule>) {
+        val copy = rules.toList()
+        prefs.edit { putString("highlightRules", HighlightEngine.serializeRules(copy)) }
+        _state.update { it.copy(highlightRules = copy) }
+    }
+
+    // The live capture is process-local. History marks are scoped by session because
+    // independent imports may legitimately contain the same native packet IDs.
+    private data class Marks(val colors: Map<Long, HighlightColor> = emptyMap(), val read: Set<Long> = emptySet()) {
+        fun retain(ids: Set<Long>) = Marks(colors.filterKeys(ids::contains), read.intersect(ids))
+    }
+    private fun UiState.marks() = Marks(manualHighlights, readPacketIds)
+
+    private fun historyMarks(id: String): Marks {
+        val colors = prefs.getStringSet("colors.$id", emptySet()).orEmpty().associate {
+            it.substringBefore('=').toLong() to HighlightColor.valueOf(it.substringAfter('='))
+        }
+        return Marks(colors, prefs.getStringSet("read.$id", emptySet()).orEmpty().map(String::toLong).toSet())
+    }
+
+    private fun saveMarks(id: String?, marks: Marks) {
+        if (id == null) liveMarks = marks else prefs.edit {
+            putStringSet("colors.$id", marks.colors.map { "${it.key}=${it.value.name}" }.toSet())
+            putStringSet("read.$id", marks.read.map(Long::toString).toSet())
+        }
+    }
+
+    private fun changeMarks(change: (Marks) -> Marks) = synchronized(historyLock) {
+        val s = _state.value
+        val marks = change(s.marks())
+        saveMarks(s.activeHistorySession?.id, marks)
+        _state.update { it.copy(manualHighlights = marks.colors, readPacketIds = marks.read) }
+    }
+
+    fun setManualHighlight(packetId: Long, color: HighlightColor?) = changeMarks {
+        it.copy(colors = if (color == null) it.colors - packetId else it.colors + (packetId to color))
+    }
+
+    fun markPacketRead(packetId: Long) = changeMarks { it.copy(read = it.read + packetId) }
+
+    fun setHistoryRetention(retention: HistoryRetention) {
+        prefs.edit { putString("historyRetention", retention.name) }
+        _state.update { it.copy(historyRetention = retention) }
+        viewModelScope.launch(Dispatchers.IO) { refreshRetention() }
+    }
+
+    private fun refreshRetention() = synchronized(historyLock) {
+        runCatching {
+            historyStore.pruneExpired(_state.value.historyRetention)
+            refreshHistory()
+        }.onFailure(::storageError)
+        Unit
+    }
+
+    // The history lock covers disk mutation AND publishing its matching UI snapshot.
+    private fun refreshHistory() {
+        val sessions = historyStore.listSessions()
+        val remaining = sessions.map { it.id }.toSet()
+        val removed = _state.value.historySessions.filterNot { it.id in remaining }
+        if (removed.isNotEmpty()) prefs.edit {
+            removed.forEach { remove("colors.${it.id}"); remove("read.${it.id}") }
+        }
+        _state.update { s ->
+            val active = sessions.find { it.id == s.activeHistorySession?.id }
+            if (active == null && s.activeHistorySession != null)
+                s.copy(historySessions = sessions, activeHistorySession = null, historyPackets = emptyList(),
+                    manualHighlights = liveMarks.colors, readPacketIds = liveMarks.read)
+            else s.copy(historySessions = sessions, activeHistorySession = active)
+        }
+    }
+
+    private fun storageError(e: Throwable) {
+        _state.update { it.copy(message = "本地存储操作失败：${e.message}") }
+    }
+
+    private fun snapshotLive() = synchronized(storeLock) { packetStore.values.toList().asReversed() }
+
+    private fun saveSnapshot(
+        name: String?, targetLabel: String, targetPackage: String, packets: List<Packet>, autoSaved: Boolean, marks: Marks,
+    ): CaptureSessionMeta {
+        require(packets.isNotEmpty()) { "没有可保存的报文" }
+        val title = name?.takeIf(String::isNotBlank) ?: "${targetLabel.ifBlank { targetPackage.ifBlank { "抓包" } }} · ${java.time.LocalDateTime.now().withNano(0)}"
+        val meta = historyStore.saveSession(title, targetLabel, targetPackage, packets, autoSaved)
+        saveMarks(meta.id, marks.retain(packets.map { it.id }.toSet()))
+        refreshHistory()
+        return meta
+    }
+
+    @WorkerThread
+    fun saveCurrentSession(name: String? = null, packets: List<Packet>? = null): Result<CaptureSessionMeta> = runCatching {
+        synchronized(historyLock) {
+            val s = _state.value
+            val active = s.activeHistorySession
+            saveSnapshot(name, active?.targetLabel ?: s.config.targetLabel, active?.targetPackage ?: s.config.targetPackage,
+                packets ?: if (active != null) s.historyPackets else snapshotLive(), false, s.marks())
+        }
+    }
+
+    private fun showHistory(meta: CaptureSessionMeta, packets: List<Packet>) {
+        val marks = historyMarks(meta.id)
+        _state.update { it.copy(activeHistorySession = meta, historyPackets = packets,
+            manualHighlights = marks.colors, readPacketIds = marks.read) }
+    }
+
+    @WorkerThread
+    fun openHistorySession(id: String): Result<Unit> = runCatching {
+        synchronized(historyLock) {
+            val meta = historyStore.listSessions().find { it.id == id } ?: error("历史记录不存在")
+            showHistory(meta, historyStore.loadSessionPackets(id).getOrThrow())
+        }
+    }
+
+    fun exitHistorySession() = synchronized(historyLock) {
+        _state.update { it.copy(activeHistorySession = null, historyPackets = emptyList(),
+            manualHighlights = liveMarks.colors, readPacketIds = liveMarks.read) }
+    }
+
+    @WorkerThread
+    fun exportHistorySessionHar(id: String): Result<String> = synchronized(historyLock) {
+        historyStore.loadSessionPackets(id).map { HarExporter.export(it, BuildConfig.VERSION_NAME) }
+    }
+
+    @WorkerThread
+    fun renameHistorySession(id: String, newName: String) = synchronized(historyLock) {
+        if (historyStore.renameSession(id, newName)) refreshHistory()
+    }
+
+    @WorkerThread
+    fun deleteHistorySession(id: String) = synchronized(historyLock) {
+        if (historyStore.deleteSession(id)) refreshHistory()
+    }
+
+    @WorkerThread
+    fun importPacketsFromText(rawText: String, sourceName: String): Result<CaptureSessionMeta> = runCatching {
+        synchronized(historyLock) {
+            // HAR has no native packet ID. Reserve a separate ID range across imports/restarts.
+            val start = prefs.getLong("nextHarId", Long.MIN_VALUE)
+            val packets = HarImporter.import(rawText, start).getOrThrow().sortedByDescending { it.timestamp }
+            prefs.edit { putLong("nextHarId", Math.addExact(start, packets.size.toLong())) }
+            val pkg = packets.first().packageName.takeIf { p -> packets.all { it.packageName == p } }.orEmpty()
+            val label = packets.first().app.takeIf { a -> packets.all { it.app == a } }.orEmpty()
+            val meta = saveSnapshot(sourceName, label, pkg, packets, false, Marks())
+            showHistory(meta, packets)
+            meta
+        }
+    }
+
+    @WorkerThread
+    fun deletePackets(ids: Set<Long>) = synchronized(historyLock) {
+        if (ids.isEmpty()) return
+        val s = _state.value
+        val meta = s.activeHistorySession
+        if (meta == null) {
+            synchronized(storeLock) {
+                if (s.status == CaptureState.STARTING || s.status == CaptureState.RUNNING) {
+                    deletedThisRun.addAll(ids.filter(packetStore::containsKey))
+                }
+                packetStore.keys.removeAll(ids)
+            }
+            flushPacketsToUi()
+        } else {
+            val keep = s.historyPackets.filterNot { it.id in ids }
+            val updated = historyStore.saveSession(meta.name, meta.targetLabel, meta.targetPackage, keep, meta.autoSaved, meta.id)
+            _state.update { it.copy(activeHistorySession = updated, historyPackets = keep) }
+            refreshHistory()
+        }
+        changeMarks { Marks(it.colors - ids, it.read - ids) }
+    }
+
+    private fun refreshFavorites() {
+        val items = favoritesStore.list()
+        _state.update { it.copy(favorites = items) }
+    }
+
+    @WorkerThread
+    fun toggleFavorite(packet: Packet): Boolean = synchronized(favoritesLock) {
+        val removed = favoritesStore.removeByPacket(packet)
+        if (!removed) favoritesStore.addOrUpdate(packet)
+        refreshFavorites()
+        !removed
+    }
+
+    @WorkerThread
+    fun updateFavoriteMeta(id: String, name: String, note: String) = synchronized(favoritesLock) {
+        if (favoritesStore.updateMeta(id, name, note)) refreshFavorites()
+    }
+
+    @WorkerThread
+    fun deleteFavorite(id: String) = synchronized(favoritesLock) {
+        if (favoritesStore.removeById(id)) refreshFavorites()
+    }
+
+    @WorkerThread
+    fun exportFavoritesJson(): String = favoritesStore.exportJson()
+
+    @WorkerThread
+    fun importFavoritesJson(raw: String): Result<Int> = synchronized(favoritesLock) {
+        favoritesStore.importJson(raw).mapCatching { count -> refreshFavorites(); count }
+    }
+
     fun dismissMessage() { _state.update { it.copy(message = "") } }
 
     fun clear() {
-        synchronized(storeLock) { packetStore.clear() }
-        packetsDirty.set(false)
-        bytesSinceTick.set(0)
-        _state.update { it.copy(packets = emptyList(), rates = List(40) { 0L }) }
+        synchronized(historyLock) {
+            synchronized(storeLock) {
+                packetStore.clear()
+                packetsDirty.set(false)
+                bytesSinceTick.set(0)
+                liveMarks = Marks()
+                _state.update {
+                    val cleared = it.copy(packets = emptyList(), rates = List(40) { 0L })
+                    if (it.activeHistorySession == null) cleared.copy(manualHighlights = emptyMap(), readPacketIds = emptySet()) else cleared
+                }
+            }
+        }
         viewModelScope.launch { updateNotificationIfChanged() }
     }
 
@@ -256,6 +603,7 @@ class CaptureController(private val app: Application) {
     private fun start() {
         if (job?.isActive == true) return
         stopping = false
+        synchronized(storeLock) { deletedThisRun.clear() }
         probeReady = false; channelReady = false; apkReady = false
         autoLaunchedThisRun = false
         synchronized(attachedSet) { attachedSet.clear() }
@@ -364,6 +712,7 @@ class CaptureController(private val app: Application) {
     }
 
     fun stop() {
+        if (blockRequested) updateFirewall(enable = false, clearMessage = "已随停止抓包自动清理拦截链")
         if (stopping) return
         if (_state.value.status !in listOf(CaptureState.RUNNING, CaptureState.STARTING)) return
         stopping = true
@@ -372,7 +721,21 @@ class CaptureController(private val app: Application) {
             try { root.stop() } catch (e: Exception) { log("停止错误：${e.message}") }
             job?.cancelAndJoin()
             app.stopService(Intent(app, CaptureService::class.java))
+            val s = _state.value
+            val snapshot = if (s.historyRetention == HistoryRetention.MANUAL) emptyList() else snapshotLive()
+            val marks = synchronized(historyLock) { liveMarks }
             _state.update { it.copy(status = CaptureState.IDLE) }
+            if (snapshot.isNotEmpty()) withContext(Dispatchers.IO) {
+                synchronized(historyLock) {
+                    runCatching {
+                        val retention = _state.value.historyRetention
+                        if (retention != HistoryRetention.MANUAL) {
+                            historyStore.pruneExpired(retention)
+                            saveSnapshot(null, s.config.targetLabel, s.config.targetPackage, snapshot, true, marks)
+                        }
+                    }.onFailure(::storageError)
+                }
+            }
         }
     }
 
@@ -398,29 +761,21 @@ class CaptureController(private val app: Application) {
         if (matched) _state.update { it.copy(testResult = "已通过 eBPF 捕获真实请求 · $marker") }
     }
 
-    fun exportHar(packets: List<Packet> = _state.value.packets): String = HarExporter.export(packets, BuildConfig.VERSION_NAME)
+    fun exportHar(packets: List<Packet> = _state.value.activePackets()): String = HarExporter.export(packets, BuildConfig.VERSION_NAME)
 
-    fun exportJson(packets: List<Packet> = _state.value.packets): String = JSONObject().apply {
-        put("app", "uTap"); put("version", BuildConfig.VERSION_NAME)
-        put("targetPackage", _state.value.config.targetPackage); put("targetLabel", _state.value.config.targetLabel)
-        put("mode", _state.value.mode.name); put("exportedAt", System.currentTimeMillis())
-        put("events", JSONArray().apply {
-            packets.reversed().forEach { p -> put(JSONObject().apply {
-                put("id", p.id); put("timestamp", p.timestamp); put("app", p.app); put("pid", p.pid)
-                put("host", p.host); put("path", p.path); put("method", p.method)
-                put("status", p.status ?: JSONObject.NULL); put("bytes", p.bytes); put("protocol", p.protocol)
-                put("durationMs", p.durationMs ?: JSONObject.NULL); put("demo", p.demo); put("direction", p.direction)
-                put("truncated", p.truncated)
-                put("threadName", p.threadName); put("nativeUuid", p.nativeUuid); put("payloadBase64", p.payloadBase64)
-                put("uid", p.uid ?: JSONObject.NULL); put("packageName", p.packageName)
-                put("nativeTimestamp", p.nativeTimestamp)
-                put("connectionId", p.connectionId); put("streamId", p.streamId ?: JSONObject.NULL)
-                put("requestHeaders", p.requestHeaders); put("responseHeaders", p.responseHeaders)
-                put("requestBodyBase64", p.requestBodyBase64); put("responseBodyBase64", p.responseBodyBase64)
-                put("requestComplete", p.requestComplete); put("responseComplete", p.responseComplete); put("decodingNote", p.decodingNote)
-                put("request", p.request); put("response", p.response)
-            }) }
-        })
+    fun exportJson(packets: List<Packet>? = null): String {
+        val s = _state.value
+        return encodeSessionJson(packets ?: s.activePackets(), s, s.activeHistorySession)
+    }
+
+    private fun encodeSessionJson(packets: List<Packet>, state: UiState, history: CaptureSessionMeta?): String = JSONObject().apply {
+        put("app", "uTap")
+        put("version", BuildConfig.VERSION_NAME)
+        put("targetPackage", history?.targetPackage ?: state.config.targetPackage)
+        put("targetLabel", history?.targetLabel ?: state.config.targetLabel)
+        put("mode", state.mode.name)
+        put("exportedAt", System.currentTimeMillis())
+        put("events", PacketJsonCodec.encodeAll(packets.asReversed()))
     }.toString(2)
 
     companion object {
@@ -429,10 +784,12 @@ class CaptureController(private val app: Application) {
     }
 }
 
+internal data class PendingBinaryExport(val label: String, val bytes: ByteArray)
 internal data class PendingExport(val label: String, val contents: String)
 
 class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     // The document picker may outlive the Activity. Keep large exports out of saved instance state.
+    internal var pendingBinaryExport: PendingBinaryExport? = null
     internal var pendingExport: PendingExport? = null
     private val controller = (app as UTapApplication).capture
     val state = controller.state
@@ -440,7 +797,33 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     fun selectApp(packageName: String, label: String) = controller.selectApp(packageName, label)
     fun setThemeMode(mode: ThemeMode) = controller.setThemeMode(mode)
     fun setDynamicColor(enabled: Boolean) = controller.setDynamicColor(enabled)
+    fun setAutoPipWhileCapturing(enabled: Boolean) = controller.setAutoPipWhileCapturing(enabled)
     fun setAutoLaunchTarget(enabled: Boolean) = controller.setAutoLaunchTarget(enabled)
+    fun setAmoledBlack(enabled: Boolean) = controller.setAmoledBlack(enabled)
+    fun setHistoryRetention(retention: HistoryRetention) = controller.setHistoryRetention(retention)
+    @WorkerThread fun saveCurrentSession(name: String? = null, packets: List<Packet>? = null) = controller.saveCurrentSession(name, packets)
+    @WorkerThread fun openHistorySession(id: String) = controller.openHistorySession(id)
+    fun exitHistorySession() = controller.exitHistorySession()
+    @WorkerThread fun exportHistorySessionHar(id: String) = controller.exportHistorySessionHar(id)
+    @WorkerThread fun renameHistorySession(id: String, newName: String) = controller.renameHistorySession(id, newName)
+    @WorkerThread fun deleteHistorySession(id: String) = controller.deleteHistorySession(id)
+    @WorkerThread fun importPacketsFromText(rawText: String, sourceName: String) = controller.importPacketsFromText(rawText, sourceName)
+    @WorkerThread fun toggleFavorite(packet: Packet) = controller.toggleFavorite(packet)
+    @WorkerThread fun updateFavoriteMeta(id: String, name: String, note: String) = controller.updateFavoriteMeta(id, name, note)
+    @WorkerThread fun deleteFavorite(id: String) = controller.deleteFavorite(id)
+    @WorkerThread fun exportFavoritesJson() = controller.exportFavoritesJson()
+    @WorkerThread fun importFavoritesJson(raw: String) = controller.importFavoritesJson(raw)
+    fun saveBlockRules(rules: List<BlockRule>) = controller.saveBlockRules(rules)
+    fun addBlockDomain(rawDomain: String) = controller.addBlockDomain(rawDomain)
+    fun setBlockEnabled(enabled: Boolean) = controller.setBlockEnabled(enabled)
+    fun applyBlockRules() = controller.applyBlockRules()
+    fun clearBlockRules() = controller.clearBlockRules()
+    fun saveCryptoRules(rules: List<CryptoRule>) = controller.saveCryptoRules(rules)
+    fun saveHighlightRules(rules: List<HighlightRule>) = controller.saveHighlightRules(rules)
+    fun setManualHighlight(packetId: Long, color: HighlightColor?) = controller.setManualHighlight(packetId, color)
+    fun setAutoMarkRead(enabled: Boolean) = controller.setAutoMarkRead(enabled)
+    fun markPacketRead(packetId: Long) = controller.markPacketRead(packetId)
+    @WorkerThread fun deletePackets(ids: Set<Long>) = controller.deletePackets(ids)
     fun dismissMessage() = controller.dismissMessage()
     fun clear() = controller.clear()
     fun inspect() { controller.inspect() }
@@ -449,6 +832,6 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     fun toggle() = controller.toggle()
     fun stop() = controller.stop()
     fun testRequest() { controller.testRequest() }
-    fun exportJson(packets: List<Packet>? = null) = if (packets == null) controller.exportJson() else controller.exportJson(packets)
+    fun exportJson(packets: List<Packet>? = null) = controller.exportJson(packets)
     fun exportHar(packets: List<Packet>? = null) = if (packets == null) controller.exportHar() else controller.exportHar(packets)
 }

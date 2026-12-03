@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.utap.data.HighlightColor
 
 enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色")
@@ -66,6 +67,20 @@ private val DarkSemanticColors = UTapSemanticColors(
 )
 
 val LocalUTapColors = staticCompositionLocalOf { LightSemanticColors }
+
+@Composable
+fun highlightStripeAndTint(color: HighlightColor): Pair<Color, Color> {
+    val semantic = LocalUTapColors.current
+    val scheme = MaterialTheme.colorScheme
+    val stripe = when (color) {
+        HighlightColor.RED -> scheme.error
+        HighlightColor.AMBER -> semantic.warning
+        HighlightColor.BLUE -> semantic.info
+        HighlightColor.GREEN -> semantic.success
+        HighlightColor.GRAY -> scheme.outline
+    }
+    return stripe to stripe.copy(alpha = .10f)
+}
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF204DB5),
@@ -193,6 +208,7 @@ val UTapTypography = Typography().run {
 fun UTapTheme(
     dark: Boolean,
     dynamicColor: Boolean = true,
+    amoledBlack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = if (dynamicColor && supportsDynamicColor()) {
@@ -203,7 +219,16 @@ fun UTapTheme(
     }
     CompositionLocalProvider(LocalUTapColors provides (if (dark) DarkSemanticColors else LightSemanticColors)) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = if (dark && amoledBlack) colorScheme.copy(
+                background = Color.Black,
+                surface = Color.Black,
+                surfaceDim = Color.Black,
+                surfaceContainerLowest = Color.Black,
+                surfaceContainerLow = Color(0xFF0A0A0E),
+                surfaceContainer = Color(0xFF121218),
+                surfaceContainerHigh = Color(0xFF1A1A22),
+                surfaceContainerHighest = Color(0xFF23232D),
+            ) else colorScheme,
             typography = UTapTypography,
             shapes = UTapShapes,
             content = content,

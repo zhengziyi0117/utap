@@ -43,10 +43,16 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
         var isHttp2 = false
         var sni = ""
         val requests = java.util.ArrayDeque<Http1Message>()
+        var webSocketMessage: Http1Message? = null
+        var wsWrite: WebSocketStreamDecoder? = null
+        var wsRead: WebSocketStreamDecoder? = null
         var opaqueRead: Http1Message? = null
         var opaqueWrite: Http1Message? = null
     }
     private class Http1Message(val initial: Packet, val startTime: Long) {
+        val wsMessages = mutableListOf<WebSocketMessage>()
+        var wsTotalBytes = 0
+        var isWebSocket = false
         var req=""; var resp=""; val reqBody=ByteArrayOutputStream();val respBody=ByteArrayOutputStream();val raw=ByteArrayOutputStream()
         var bytes=0L;var reqEnd=false;var respEnd=false;var truncated=false;var note="";var status: Int?=null;var durationMs: Int?=null
     }
@@ -74,13 +80,28 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
     private val messages = LinkedHashMap<String, Message>(64, 0.75f, true)
     @Synchronized fun gap() {
         flush()
-        connections.values.forEach { c -> listOf(c.read,c.write).forEach { it.http1?.message?.let {m -> m.truncated=true;m.note="捕获缺片";publishHttp1(m)};it.http1=null; it.loseBytes("捕获丢失：HPACK 压缩上下文可能不完整") } }
+        connections.values.forEach { c ->
+            c.webSocketMessage?.let { m ->
+                loseWebSocketDirection(c, true)
+                loseWebSocketDirection(c, false)
+                dirtyHttp1.remove(m.initial.id)
+                publishHttp1(m)
+            }
+            listOf(c.read,c.write).forEach { it.http1?.message?.let {m -> m.truncated=true;m.note="捕获缺片";publishHttp1(m)};it.http1=null; it.loseBytes("捕获丢失：HPACK 压缩上下文可能不完整") }
+        }
     }
     @Synchronized fun accept(chunk: TlsChunk) {
         val c = connections.getOrPut(chunk.connection) { Connection() }
         if(chunk.sni.isNotBlank()) c.sni = chunk.sni
         if(connections.size > 512) connections.remove(connections.keys.first())
         val d = if(chunk.read) c.read else c.write
+        if (d.protocol == 3) {
+            if (chunk.sequence != d.seq + 1) loseWebSocketDirection(c, chunk.read)
+            d.seq = chunk.sequence
+            acceptWebSocket(c, chunk.read, chunk.data)
+            if (chunk.original > chunk.data.size) loseWebSocketDirection(c, chunk.read)
+            return
+        }
         if(chunk.sequence != d.seq+1) {
             d.http1?.message?.let {it.truncated=true;it.note="HTTP/1 捕获缺片，正文可能不完整";publishHttp1(it);dirtyHttp1.remove(it.initial.id)}
             d.http1=null
@@ -267,6 +288,36 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
         dirtyHttp1[m.initial.id] = m
     }
 
+    private fun loseWebSocketDirection(c: Connection, read: Boolean) {
+        val m = c.webSocketMessage ?: return
+        if (read) c.wsRead = null else c.wsWrite = null
+        m.truncated = true
+        m.note = "WebSocket 捕获缺片，已停止解析缺片方向"
+        dirtyHttp1[m.initial.id] = m
+    }
+
+    private fun acceptWebSocket(c: Connection, read: Boolean, data: ByteArray) {
+        val m = c.webSocketMessage ?: return
+        val decoder = if (read) c.wsRead else c.wsWrite
+        m.bytes += data.size
+        append(m.raw, data, RAW_LIMIT)
+        decoder?.feed(data) { message ->
+            m.wsMessages.add(message)
+            m.wsTotalBytes += minOf(message.byteCount, WebSocketStreamDecoder.MESSAGE_LIMIT)
+            while (m.wsMessages.size > 200 || m.wsTotalBytes > 1024 * 1024) {
+                val removed = m.wsMessages.removeAt(0)
+                m.wsTotalBytes -= minOf(removed.byteCount, WebSocketStreamDecoder.MESSAGE_LIMIT)
+                m.truncated = true
+            }
+            if (message.truncated) m.truncated = true
+        }
+        if (decoder?.skippedFrames == true) {
+            m.note = "WebSocket 含超限或不支持的帧"
+            m.truncated = true
+        }
+        dirtyHttp1[m.initial.id] = m
+    }
+
     private fun acceptHttp1(d: Direction,c: Connection,chunk: TlsChunk) {
         fun consume(n: Int,m: Http1Message,body: Boolean=false): ByteArray {
             val bytes=d.pending.copyOfRange(0,n);d.pending=d.pending.copyOfRange(n,d.pending.size)
@@ -279,6 +330,9 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
         var iterations=0
         while(d.pending.isNotEmpty() && iterations++<1024) {
             if(d.http1==null) {
+                // Captures from opposite directions can arrive out of order at the upgrade.
+                if (!chunk.read && d.pending[0].toInt() !in 'A'.code..'Z'.code &&
+                    c.requests.peekLast()?.req?.contains("Upgrade: websocket", true) == true) return
                 val text=d.pending.toString(Charsets.ISO_8859_1)
                 val boundary=text.indexOf("\r\n\r\n")
                 if(boundary<0) {
@@ -299,6 +353,24 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
                 if(chunk.read) {m.resp=head;m.status=status;m.durationMs=(now()-m.startTime).coerceAtLeast(0).toInt();if(status==null || status>=200 || status==101) c.requests.pollFirst()} else m.req=head
                 consume(boundary+4,m)
                 if(status!=null && status in 100..199 && status!=101) {publishHttp1(m);continue}
+                if (chunk.read && status == 101 && (hm["upgrade"].equals("websocket", true) ||
+                        hm.containsKey("sec-websocket-accept") || m.req.contains("Upgrade: websocket", true))) {
+                    m.isWebSocket = true
+                    m.respEnd = true
+                    c.webSocketMessage = m
+                    c.wsWrite = WebSocketStreamDecoder(outgoing = true, now = now)
+                    c.wsRead = WebSocketStreamDecoder(outgoing = false, now = now)
+                    for (side in listOf(c.write, c.read)) {
+                        side.protocol = 3
+                        side.http1 = null
+                        acceptWebSocket(c, side === c.read, side.pending)
+                        side.pending = byteArrayOf()
+                    }
+                    if (chunk.original > chunk.data.size) loseWebSocketDirection(c, true)
+                    publishHttp1(m)
+                    dirtyHttp1.remove(m.initial.id)
+                    return
+                }
                 val chunked=hm["transfer-encoding"]?.contains("chunked",true)==true
                 val noBody=if(chunk.read) status in listOf(204,304) || m.initial.method=="HEAD" else !chunked && hm["content-length"]==null
                 val remaining=if(noBody) 0L else if(chunked) null else hm["content-length"]?.toLongOrNull()?.coerceAtLeast(0)
@@ -333,7 +405,8 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
     }
     private fun publishHttp1(m: Http1Message) {
         val rb=m.reqBody.toByteArray();val sb=m.respBody.toByteArray()
-        emit(m.initial.copy(status=m.status,bytes=m.bytes,durationMs=m.durationMs,request=if(m.req.isNotEmpty()) m.req+"\n\n"+BodyInspection.preview(rb,m.req) else "",
+        emit(m.initial.copy(protocol=if (m.isWebSocket) "WSS" else m.initial.protocol, webSocketMessages=m.wsMessages.toList(),
+            status=m.status,bytes=m.bytes,durationMs=m.durationMs,request=if(m.req.isNotEmpty()) m.req+"\n\n"+BodyInspection.preview(rb,m.req) else "",
             response=if(m.resp.isNotEmpty()) m.resp+"\n\n"+BodyInspection.preview(sb,m.resp) else "",requestHeaders=m.req,responseHeaders=m.resp,
             requestBodyBase64=base64(rb),responseBodyBase64=base64(sb),payloadBase64=base64(m.raw.toByteArray()),requestComplete=m.reqEnd,responseComplete=m.respEnd,truncated=m.truncated,decodingNote=m.note))
     }

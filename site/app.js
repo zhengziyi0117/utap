@@ -2,7 +2,7 @@
   "use strict";
 
   const REPO = "zhengziyi0117/utap";
-  const FALLBACK_VERSION = "v0.6.2";
+  const FALLBACK_VERSION = "v0.7.0";
 
   const I18N = {
     zh: {

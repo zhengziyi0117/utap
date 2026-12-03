@@ -76,10 +76,16 @@ class PacketAnalyticsTest {
     }
 
     @Test fun savedAppFilterRoundTripsAndLegacyFiltersStillRestore() {
-        val filter = RequestFilter(app = "one.browser", statuses = setOf(2), domains = setOf("example.org"))
+        val filter = RequestFilter(
+            app = "one.browser", statuses = setOf(2), domains = setOf("example.org"),
+            useRegex = true, caseSensitive = true, minDurationMs = 200, maxDurationMs = 1500,
+            minStatusCode = 200, maxStatusCode = 299,
+        )
         val scope = object : SaverScope { override fun canBeSaved(value: Any) = true }
         val saved = with(RequestFilterSaver) { scope.save(filter) } as List<*>
         assertEquals(filter, RequestFilterSaver.restore(saved))
-        assertEquals(filter.copy(app = ""), RequestFilterSaver.restore(saved.dropLast(1)))
+        val legacyBase = RequestFilter(app = "", statuses = setOf(2), domains = setOf("example.org"))
+        assertEquals(legacyBase, RequestFilterSaver.restore(saved.take(11)))
+        assertEquals(legacyBase.copy(app = "one.browser"), RequestFilterSaver.restore(saved.take(12)))
     }
 }

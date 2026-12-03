@@ -10,9 +10,20 @@ data class RequestFilter(
     val kinds: Set<BodyKind> = emptySet(), val methods: Set<String> = emptySet(), val statuses: Set<Int> = emptySet(),
     val protocol: String="",val onlyIssues: Boolean=false,val order: RequestOrder=RequestOrder.NEWEST,
     val app: String = "",
+    val useRegex: Boolean = false,
+    val caseSensitive: Boolean = false,
+    val minDurationMs: Int? = null,
+    val maxDurationMs: Int? = null,
+    val minStatusCode: Int? = null,
+    val maxStatusCode: Int? = null,
 ) {
+    private val regex = if (useRegex) compileSearchRegex(query, caseSensitive) else null
+    val regexError: String get() = regex?.exceptionOrNull()?.message.orEmpty()
+
     val count get() = domains.size + excluded.size + kinds.size + methods.size + statuses.size +
-        (if (protocol.isNotEmpty()) 1 else 0) + (if (onlyIssues) 1 else 0) + (if (app.isNotBlank()) 1 else 0)
+        (if (protocol.isNotEmpty()) 1 else 0) + (if (onlyIssues) 1 else 0) + (if (app.isNotBlank()) 1 else 0) +
+        listOfNotNull(minDurationMs, maxDurationMs, minStatusCode, maxStatusCode).size +
+        (if (useRegex) 1 else 0) + (if (caseSensitive) 1 else 0)
     fun matches(p: Packet): Boolean {
         fun matchesDomain(rule: String): Boolean {val host=domain(p.host);val base=domain(rule);return host==base || (subdomains && host.endsWith(".$base"))}
         if (app.isNotBlank() && !p.packageName.equals(app, true) && !p.app.equals(app, true)) return false
@@ -20,13 +31,15 @@ data class RequestFilter(
         if(excluded.any(::matchesDomain)) return false
         if(methods.isNotEmpty() && p.method !in methods) return false
         if(statuses.isNotEmpty() && (p.status?.div(100) ?: 0) !in statuses) return false
+        if (!within(p.durationMs, minDurationMs, maxDurationMs) || !within(p.status, minStatusCode, maxStatusCode)) return false
         if(protocol.isNotEmpty() && !p.protocol.startsWith(protocol)) return false
         if (onlyIssues && !hasIssue(p)) return false
         if(kinds.isNotEmpty() && responseKind(p) !in kinds && requestKind(p) !in kinds) return false
         if(query.isNotBlank()) {
-            val metadata="${p.host} ${p.path} ${p.app} ${p.packageName} ${p.method} ${p.pid} ${p.uid}"
+            val metadata="${PacketActions.url(p)} ${p.host} ${p.path} ${p.app} ${p.packageName} ${p.method} ${p.pid} ${p.uid}"
             val haystack=when(area) {SearchArea.URL -> metadata;SearchArea.HEADERS -> p.requestHeaders+"\n"+p.responseHeaders;SearchArea.BODY -> p.request.substringAfter("\n\n","")+"\n"+p.response.substringAfter("\n\n","");SearchArea.ALL -> metadata+"\n"+p.request+"\n"+p.response}
-            if(!haystack.contains(query,true)) return false
+            return if (useRegex) regex?.getOrNull()?.containsMatchIn(haystack) == true
+            else haystack.contains(query, ignoreCase = !caseSensitive)
         }
         return true
     }
@@ -35,6 +48,9 @@ data class RequestFilter(
         return when(order) {RequestOrder.NEWEST -> matches.sortedByDescending {it.timestamp};RequestOrder.OLDEST -> matches.sortedBy {it.timestamp};RequestOrder.SIZE -> matches.sortedByDescending {it.bytes}}
     }
     companion object {
+        private fun within(value: Int?, min: Int?, max: Int?): Boolean =
+            (min == null || (value != null && value >= min)) && (max == null || (value != null && value <= max))
+
         fun hasIssue(p: Packet) = p.truncated || p.decodingNote.isNotBlank() || (p.status ?: 0) >= 400
 
         fun domain(authority: String): String {

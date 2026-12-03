@@ -59,4 +59,37 @@ class RequestFilterTest {
         assertFalse(filter.matches(p()));assertTrue(filter.matches(p().copy(truncated=true)))
         assertTrue(filter.matches(p().copy(decodingNote="缺少 HPACK 上下文")))
     }
+    @Test fun regexAndCaseSensitivityRespectTheSelectedSearchArea() {
+        val packet = p()
+        val filter = RequestFilter(query = "^https://API[.]BILI", useRegex = true)
+        assertTrue(filter.matches(packet))
+        assertFalse(filter.copy(caseSensitive = true).matches(packet))
+        assertFalse(filter.copy(area = SearchArea.HEADERS).matches(packet))
+        assertTrue(RequestFilter(query = "X-MARKER", area = SearchArea.HEADERS).matches(packet))
+        assertFalse(RequestFilter(query = "X-MARKER", area = SearchArea.HEADERS, caseSensitive = true).matches(packet))
+        assertTrue(RequestFilter(query = "spec.al", area = SearchArea.BODY, useRegex = true).matches(packet))
+        assertTrue(filter.regexError.isEmpty())
+        assertEquals(2, filter.copy(caseSensitive = true).count)
+    }
+
+    @Test fun invalidRegexDoesNotThrowOrBecomeALiteralSearch() {
+        val invalid = RequestFilter(query = "[", useRegex = true)
+        assertTrue(invalid.regexError.isNotBlank())
+        assertFalse(invalid.matches(p(host = "[literal")))
+        assertTrue(invalid.copy(useRegex = false).matches(p(host = "[literal")))
+    }
+
+    @Test fun rangesAreInclusiveAndExcludeMissingValuesOnlyWhenConstrained() {
+        val filter = RequestFilter(minDurationMs = 10, maxDurationMs = 20, minStatusCode = 201, maxStatusCode = 299)
+        assertEquals(4, filter.count)
+        assertTrue(filter.matches(p(status = 201).copy(durationMs = 10)))
+        assertTrue(filter.matches(p(status = 299).copy(durationMs = 20)))
+        assertFalse(filter.matches(p(status = 201).copy(durationMs = 9)))
+        assertFalse(filter.matches(p(status = 201).copy(durationMs = 21)))
+        assertFalse(filter.matches(p(status = 200).copy(durationMs = 10)))
+        assertFalse(filter.matches(p(status = 300).copy(durationMs = 20)))
+        assertFalse(RequestFilter(minDurationMs = 0).matches(p()))
+        assertFalse(RequestFilter(maxStatusCode = 599).matches(p(status = null)))
+        assertTrue(RequestFilter().matches(p(status = null)))
+    }
 }

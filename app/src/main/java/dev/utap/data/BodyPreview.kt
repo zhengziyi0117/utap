@@ -46,9 +46,9 @@ object BodyPreview {
             else -> BodyKind.BINARY
         }
     }
-    fun prepare(raw: ByteArray,headers: String): PreparedBody {
+    fun prepare(raw: ByteArray,headers: String, alreadyDecoded: Boolean = false): PreparedBody {
         val mime=mime(headers)
-        val decoded=runCatching {BodyInspection.unzip(raw,header(headers,"content-encoding"))}
+        val decoded=runCatching { if (alreadyDecoded) raw else BodyInspection.unzip(raw,header(headers,"content-encoding")) }
         val bytes=decoded.getOrDefault(raw)
         val text=text(bytes,headers)
         val signature=when {

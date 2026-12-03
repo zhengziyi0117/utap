@@ -151,3 +151,21 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
 - Kotlin / Compose 编译警告为 0。Lint 为 0 错误、9 条既有版本提示，其中 8 条为依赖更新、1 条为 Gradle 更新。
 - Debug 和 Release APK 均已核对为 `0.6.2 (8)`，签名校验通过。本地 Release 使用项目回退的 Android Debug 证书。测试提醒广播仅见于 Debug 清单。
 - `adb devices -l` 设备列表为空，未安装或发声。顶栏选应用、悬浮按钮启停真实抓包、域名展开、长按触感与菜单操作仍待真机验收。
+
+## 2026-12-03 · 0.7.0 对标 ProxyPin 全面能力与 UI 升级（Milestone 1–4，不含在线改包）
+
+### 自动验证
+- **全量构建 / 单测 / Lint**：`./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:assembleDebug --console=plain` 全部通过；**162 项 JUnit 单元测试全部通过**（0 失败、0 跳过，较 0.6.2 的 79 项新增 83 项）；Lint 与 Release `lintVitalRelease` 均 **0 错误、9 条既有依赖版本提示**（0 新增警告）。Debug (`73 MB`) 与 Release (`55 MB`) APK 均已核对为 `0.7.0 (9)`，确认 Release 清单不含任何 debug/test 广播入口。
+- **新增核心模块与单元测试覆盖**：
+  - **Milestone 1（数据持久化与抓包列表体验）**：`HarImporter`（HAR 1.2 / uTap JSON / 收藏 JSON 双向导入）、`CaptureHistoryStore`（原子落盘历史会话与 7 天 / 30 天 / 永久自动归档清理）、`FavoritesStore`（收藏夹与 JSON 导入导出）、`HighlightRules`（5 色关键词/正则高亮 + 单行标色 + 已读变灰）、`RequestFilter`（正则/大小写/耗时与状态码区间）；Compose UI 新增「全部请求 / 域名列表」双击回顶分段切换、HTTP 方法彩色徽章、响应类型标签、异步缓存图片缩略图、多选批量导出/删除与 AMOLED 纯黑模式。
+  - **Milestone 2（Inspector 详情、Diff 与自动解密）**：`CookieParser`（结构化 `Cookie` / `Set-Cookie` 独立 Tab）、`CodeGenerator`（cURL / Python `requests` / JS `fetch` / Kotlin `OkHttp` / Raw HTTP）、`TextDiff`（LCS 逐行对比，用于列表双包 Diff、Replay 原包响应 Diff 与工具箱文本 Diff）、`RequestCrypto`（纯查看层 AES-128/192/256 CBC/ECB/GCM、PKCS7/ZeroPadding、前缀 IV 与 JSON 字段路径自动解密，不改包）；详情页支持上下跳转/正则查找、自动换行、系统分享、单条 HAR 导出与正文附件另存。
+  - **Milestone 3（分组工具箱、Composer 升级与画中画）**：`CurlParser`（剪贴板自动识别导入 cURL）、`ToolboxEngine`（分组 12 项工具：HTTP 构造器、真实 OkHttp WebSocket 收发客户端、定时重放任务、链式编解码、文本 Diff、AES、Hash/HMAC、JWT、时间戳、正则测试、Unicode、二维码生成）、`ReplayScheduler`（可暂停/恢复/取消的批量定时重放）、Composer URL↔Query Params 双向同步与表单键值编辑，以及 Android PiP 实时抓包悬浮小窗（兼容 API 31+ `setAutoEnterEnabled` 与 `setSourceRectHint`）。
+  - **Milestone 4（WebSocket 旁路帧解码、Root 非 MITM 域名拦截与 Web Inspector 2.0）**：`WebSocketFrameParser` + `TlsStreamParser`（HTTP `101 Upgrade: websocket` 后 RFC 6455 双向帧解码与详情时间线 Tab）、`DomainBlockManager`（独立 `UTAP_BLOCK` iptables/ip6tables 链，按目标 UID 作用域、强制豁免回环与私有局域网段、停止抓包自动清理）、`QrCodeEncoder`（纯 Kotlin ISO/IEC 18004 V1–V10 ECC-M 二维码，12 组参考矩阵 SHA-256 校验通过）与 Web Inspector 2.0（筛选导出 HAR/JSON、浏览器端触发重发、多语言代码/Cookies/WebSocket 展示与局域网扫码直连）。
+
+### 未通过 / 待真机验收项
+- 本轮多次检查 `adb devices -l` 均无已连接设备，未安装 APK 也未触发测试提醒发声。以下交互与 Root/内核行为需连接真机后实测验收：
+  - 真实目标应用 eBPF 捕获下验证 HTTP `101` 升级后的 WebSocket 双向明文帧解码与时间线展示；
+  - Root 环境下开启「域名拦截屏蔽」验证 `UTAP_BLOCK` 链对目标 UID 生效及停止抓包/关闭开关后彻底清理；
+  - 抓包列表双 Tab、图片缩略图、5 色高亮/多选 Diff、AMOLED 纯黑模式与 Android 画中画（PiP）自动/手动切换；
+  - 历史会话保存/回看、导入外部 `.har`（含 ProxyPin / Chrome 导出）、收藏夹与 AES 自动解密规则实测；
+  - 电脑大屏协同扫码直连与网页端筛选导出 HAR / 远程重发。

@@ -40,16 +40,14 @@ object HarExporter {
         }
     }
 
-    fun export(packets: List<Packet>, version: String = "0.6.2"): String {
+    fun export(packets: List<Packet>, version: String = "0.7.0"): String {
         val entries = JSONArray()
         packets.reversed().forEach { p ->
-            val scheme = if (p.protocol.equals("HTTP", true)) "http" else "https"
-            val path = if (p.path.startsWith("/")) p.path else "/${p.path}"
-            val url = "$scheme://${p.host}$path"
+            val url = PacketActions.url(p)
             val reqBytes = runCatching { Base64.getDecoder().decode(p.requestBodyBase64) }.getOrDefault(byteArrayOf())
             val respBytes = runCatching { Base64.getDecoder().decode(p.responseBodyBase64) }.getOrDefault(byteArrayOf())
-            val reqPrepared = if (reqBytes.isNotEmpty()) BodyPreview.prepare(reqBytes, p.requestHeaders) else null
-            val respPrepared = if (respBytes.isNotEmpty()) BodyPreview.prepare(respBytes, p.responseHeaders) else null
+            val reqPrepared = if (reqBytes.isNotEmpty()) BodyPreview.prepare(reqBytes, p.requestHeaders, p.requestBodyDecoded) else null
+            val respPrepared = if (respBytes.isNotEmpty()) BodyPreview.prepare(respBytes, p.responseHeaders, p.responseBodyDecoded) else null
             val httpVersion = when {
                 p.protocol.startsWith("HTTP/2", true) -> "HTTP/2.0"
                 p.protocol.startsWith("HTTP/1.0", true) -> "HTTP/1.0"
@@ -69,8 +67,9 @@ object HarExporter {
                 if (reqBytes.isNotEmpty() && reqPrepared != null) {
                     put("postData", JSONObject().apply {
                         put("mimeType", reqPrepared.mime.ifBlank { "application/octet-stream" })
-                        val isText = reqPrepared.kind !in listOf(BodyKind.BINARY, BodyKind.IMAGE, BodyKind.GRPC, BodyKind.PROTOBUF)
-                        put("text", if (isText) reqPrepared.text else Base64.getEncoder().encodeToString(reqBytes))
+                        val isText = reqPrepared.error.isBlank() && reqPrepared.kind !in listOf(BodyKind.BINARY, BodyKind.IMAGE, BodyKind.GRPC, BodyKind.PROTOBUF)
+                        put("text", if (isText) reqPrepared.text else Base64.getEncoder().encodeToString(reqPrepared.bytes))
+                        if (!isText) put("encoding", "base64")
                     })
                 }
             }
@@ -123,6 +122,10 @@ object HarExporter {
                     put("pid", p.pid)
                     put("connectionId", p.connectionId)
                     put("streamId", p.streamId ?: JSONObject.NULL)
+                    put("requestComplete", p.requestComplete)
+                    put("responseComplete", p.responseComplete)
+                    if (reqPrepared?.error?.isNotBlank() == true) put("requestBodyDecoded", false)
+                    if (respPrepared?.error?.isNotBlank() == true) put("responseBodyDecoded", false)
                     put("truncated", p.truncated)
                     put("decodingNote", p.decodingNote)
                 })

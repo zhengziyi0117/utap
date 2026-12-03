@@ -14,6 +14,25 @@ data class CaptureConfig(
     val targetLabel: String = "",
 )
 
+data class WebSocketMessage(
+    val timestamp: Long,
+    val outgoing: Boolean,
+    val opcode: Int,
+    val payloadBase64: String,
+    val textPreview: String = "",
+    val byteCount: Int = 0,
+    val truncated: Boolean = false,
+) {
+    val opcodeName: String get() = when (opcode) {
+        1 -> "TEXT"
+        2 -> "BIN"
+        8 -> "CLOSE"
+        9 -> "PING"
+        10 -> "PONG"
+        else -> "OP$opcode"
+    }
+}
+
 data class Packet(
     val id: Long,
     val timestamp: Long = System.currentTimeMillis(),
@@ -46,7 +65,10 @@ data class Packet(
     val requestComplete: Boolean = false,
     val responseComplete: Boolean = false,
     val decodingNote: String = "",
-
+    // HAR entity bodies may already be decoded while their original HTTP headers are retained.
+    val requestBodyDecoded: Boolean = false,
+    val responseBodyDecoded: Boolean = false,
+    val webSocketMessages: List<WebSocketMessage> = emptyList(),
 )
 
 fun formatBytes(value: Long): String = when {

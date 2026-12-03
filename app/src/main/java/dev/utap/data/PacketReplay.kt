@@ -68,7 +68,7 @@ object PacketReplay {
         val method = p.method.uppercase().takeIf { it in methods } ?: "GET"
         val url = PacketActions.url(p)
         val raw = runCatching { decodeBytes(p.requestBodyBase64) }.getOrNull()
-        val prepared = raw?.takeIf { it.isNotEmpty() }?.let { BodyPreview.prepare(it, p.requestHeaders) }
+        val prepared = raw?.takeIf { it.isNotEmpty() }?.let { BodyPreview.prepare(it, p.requestHeaders, p.requestBodyDecoded) }
         // A multipart upload or a misleading text MIME type may contain bytes a text editor cannot round-trip.
         val useBytes = when {
             raw == null -> true
@@ -79,7 +79,7 @@ object PacketReplay {
         val headers = filterHeaders(parseHeaders(p.requestHeaders))
             .filterNot { (name, _) ->
                 name.equals("accept-encoding", true) ||
-                    (prepared != null && !useBytes && name.equals("content-encoding", true))
+                    ((p.requestBodyDecoded || (prepared != null && !useBytes)) && name.equals("content-encoding", true))
             }
             .joinToString("\n") { (name, value) -> "$name: $value" }
         return ReplayRequest(

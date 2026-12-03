@@ -1,5 +1,6 @@
 package dev.utap.data
 
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -25,6 +26,7 @@ class WebInspectorServer(
     private val onClear: () -> Unit,
     private val onExportJson: (List<Packet>) -> String,
     private val bindAddress: String = "0.0.0.0",
+    private val onReplay: (suspend (ReplayRequest, ReplayOptions) -> ReplayResult)? = null,
 ) {
     @Volatile private var server: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
@@ -80,7 +82,7 @@ class WebInspectorServer(
                 writeJson(output, 200, JSONObject().put("ok", true).put("app", "uTap").toString())
                 return
             }
-            if (providedToken != token) {
+            if (providedToken.isEmpty() || providedToken != token) {
                 if (req.path == "/" || req.path == "/index.html") {
                     writeResponse(output, 401, "Unauthorized", "text/html; charset=utf-8", LOGIN_HTML.toByteArray(Charsets.UTF_8))
                 } else {
@@ -99,18 +101,13 @@ class WebInspectorServer(
                 }
                 req.path == "/api/packets" -> {
                     val limit = query["limit"]?.toIntOrNull()?.coerceIn(1, 2000) ?: 500
-                    val q = query["q"].orEmpty().trim()
-                    val hostFilter = query["host"].orEmpty().trim()
                     val all = packetsProvider()
-                    val filtered = all.asSequence()
-                        .filter { hostFilter.isBlank() || it.host.equals(hostFilter, true) }
-                        .filter { q.isBlank() || "${it.host} ${it.path} ${it.method} ${it.app} ${it.status ?: ""}".contains(q, true) }
-                        .take(limit)
-                        .toList()
+                    val filtered = filterPackets(all, query).take(limit)
                     val arr = JSONArray()
                     filtered.forEach { p ->
                         arr.put(JSONObject().apply {
                             put("id", p.id)
+                            put("idText", p.id.toString())
                             put("timestamp", p.timestamp)
                             put("app", p.app)
                             put("packageName", p.packageName)
@@ -144,6 +141,7 @@ class WebInspectorServer(
                         val respFormatted = if (respPrep == null) "" else runCatching { BodyPreview.format(respPrep, p.responseHeaders, respPrep.kind) }.getOrDefault(respPrep.text)
                         val obj = JSONObject().apply {
                             put("id", p.id)
+                            put("idText", p.id.toString())
                             put("timestamp", p.timestamp)
                             put("app", p.app)
                             put("packageName", p.packageName)
@@ -152,7 +150,7 @@ class WebInspectorServer(
                             put("threadName", p.threadName)
                             put("host", p.host)
                             put("path", p.path)
-                            put("url", "https://${p.host}${if (p.path.startsWith("/")) p.path else "/${p.path}"}")
+                            put("url", PacketActions.url(p))
                             put("method", p.method)
                             put("status", p.status ?: JSONObject.NULL)
                             put("protocol", p.protocol)
@@ -174,13 +172,38 @@ class WebInspectorServer(
                             put("responseMime", respPrep?.mime ?: "")
                             put("requestSize", reqBytes.size)
                             put("responseSize", respBytes.size)
-                            put("curl", PacketActions.curl(p))
+                            val code = JSONObject()
+                            for ((key, language) in codeLanguages) {
+                                try {
+                                    code.put(key, CodeGenerator.generate(p, language))
+                                } catch (e: IllegalArgumentException) {
+                                    // A malformed imported body must not hide the packet detail.
+                                    code.put(key, JSONObject.NULL)
+                                    put("codeError", e.message ?: "无法生成代码")
+                                }
+                            }
+                            put("code", code)
+                            put("curl", code.get("curl"))
+                            put("cookies", cookiesJson(p))
+                            put("webSocketMessages", JSONArray().apply {
+                                p.webSocketMessages.forEach { msg ->
+                                    put(JSONObject().apply {
+                                        put("timestamp", msg.timestamp)
+                                        put("outgoing", msg.outgoing)
+                                        put("opcode", msg.opcode)
+                                        put("opcodeName", msg.opcodeName)
+                                        put("textPreview", msg.textPreview)
+                                        put("byteCount", msg.byteCount)
+                                        put("truncated", msg.truncated)
+                                    })
+                                }
+                            })
                         }
                         writeJson(output, 200, obj.toString())
                     }
                 }
                 req.path == "/api/har" -> {
-                    val har = HarExporter.export(packetsProvider())
+                    val har = HarExporter.export(filterPackets(packetsProvider(), query))
                     writeResponse(
                         output, 200, "OK", "application/json; charset=utf-8",
                         har.toByteArray(Charsets.UTF_8),
@@ -188,13 +211,14 @@ class WebInspectorServer(
                     )
                 }
                 req.path == "/api/json" -> {
-                    val body = onExportJson(packetsProvider())
+                    val body = onExportJson(filterPackets(packetsProvider(), query))
                     writeResponse(
                         output, 200, "OK", "application/json; charset=utf-8",
                         body.toByteArray(Charsets.UTF_8),
                         mapOf("Content-Disposition" to "attachment; filename=\"utap-${System.currentTimeMillis()}.json\"")
                     )
                 }
+                req.path == "/api/replay" && req.method == "POST" -> replay(req, input, output)
                 req.path == "/api/clear" && req.method == "POST" -> {
                     onClear()
                     writeJson(output, 200, JSONObject().put("ok", true).toString())
@@ -202,6 +226,77 @@ class WebInspectorServer(
                 else -> writeJson(output, 404, JSONObject().put("error", "Not Found").toString())
             }
         }
+    }
+
+    private fun filterPackets(all: List<Packet>, query: Map<String, String>): List<Packet> {
+        val keyword = query["q"].orEmpty().trim()
+        val host = query["host"].orEmpty().trim()
+        val method = query["method"].orEmpty().trim()
+        val status = query["status"].orEmpty().trim().lowercase()
+        val issues = query["issues"] == "1" || query["issues"].equals("true", true)
+        return all.filter { p ->
+            (host.isEmpty() || host.equals(p.host, true)) &&
+                (method.isEmpty() || method.equals(p.method, true)) &&
+                (status.isEmpty() || status == p.status?.toString() ||
+                    (p.status != null && p.status in 200..599 && status == "${p.status / 100}xx")) &&
+                (!issues || RequestFilter.hasIssue(p)) &&
+                (keyword.isEmpty() || "${p.host} ${p.path} ${p.method} ${p.app} ${p.status ?: ""}".contains(keyword, true))
+        }
+    }
+
+    private fun cookiesJson(packet: Packet): JSONObject {
+        val cookies = CookieParser.parse(packet)
+        val requests = JSONArray()
+        for (c in cookies.request) requests.put(JSONObject().put("name", c.name).put("value", c.value))
+        val responses = JSONArray()
+        for (c in cookies.response) responses.put(JSONObject()
+            .put("name", c.name).put("value", c.value).put("domain", c.domain)
+            .put("path", c.path).put("maxAge", c.maxAge).put("expires", c.expires)
+            .put("sameSite", c.sameSite).put("httpOnly", c.httpOnly).put("secure", c.secure))
+        return JSONObject().put("request", requests).put("response", responses)
+    }
+
+    private fun replay(req: HttpRequest, input: BufferedInputStream, output: OutputStream) {
+        fun fail(status: Int, message: String) = writeJson(output, status, JSONObject().put("error", message).toString())
+        val length = req.headers["content-length"]?.toLongOrNull()
+        if ("transfer-encoding" in req.headers || length == null || length <= 0) {
+            return fail(400, "Expected a JSON body with Content-Length")
+        }
+        if (length > 512 * 1024) return fail(413, "Replay body exceeds 512 KiB")
+        val request = try {
+            val bytes = ByteArray(length.toInt())
+            java.io.DataInputStream(input).readFully(bytes)
+            val json = JSONObject(bytes.toString(Charsets.UTF_8))
+            if (json.has("id")) {
+                val id = json.get("id").toString().toLongOrNull() ?: return fail(400, "Invalid packet id")
+                val packet = packetsProvider().firstOrNull { it.id == id } ?: return fail(404, "Packet not found")
+                PacketReplay.fromPacket(packet)
+            } else {
+                ReplayRequest(json.getString("method"), json.getString("url"),
+                    json.optString("headersText"), json.optString("bodyText"))
+            }
+        } catch (e: Exception) {
+            return fail(400, e.message ?: "Invalid replay request")
+        }
+        val result = try {
+            runBlocking {
+                val options = ReplayOptions()
+                onReplay?.invoke(request, options) ?: PacketReplay.execute(request, options)
+            }
+        } catch (e: Exception) {
+            return fail(500, e.message ?: "Replay failed")
+        }
+        writeJson(output, 200, JSONObject().apply {
+            put("statusCode", result.statusCode)
+            put("statusMessage", result.statusMessage)
+            put("protocol", result.protocol)
+            put("durationMs", result.durationMs)
+            put("headersText", result.headersText)
+            put("bodyPreview", result.bodyPreview)
+            put("finalUrl", result.finalUrl)
+            put("error", result.error)
+            put("truncated", result.truncated)
+        }.toString())
     }
 
     private data class HttpRequest(val method: String, val path: String, val query: String, val headers: Map<String, String>)
@@ -223,6 +318,7 @@ class WebInspectorServer(
             }
             if (matched == 4) break
         }
+        if (matched != 4) return null
         val text = buf.toString("ISO-8859-1")
         val lines = text.split("\r\n")
         val first = lines.firstOrNull()?.split(' ') ?: return null
@@ -250,7 +346,14 @@ class WebInspectorServer(
     }
 
     private fun writeJson(out: OutputStream, status: Int, json: String) {
-        val reason = when (status) { 200 -> "OK"; 401 -> "Unauthorized"; 404 -> "Not Found"; else -> "Error" }
+        val reason = when (status) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            404 -> "Not Found"
+            413 -> "Payload Too Large"
+            else -> "Internal Server Error"
+        }
         writeResponse(out, status, reason, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
     }
 
@@ -276,6 +379,10 @@ class WebInspectorServer(
     }
 
     companion object {
+        private val codeLanguages = mapOf(
+            "curl" to CodeLanguage.CURL, "python" to CodeLanguage.PYTHON,
+            "fetch" to CodeLanguage.JAVASCRIPT, "okhttp" to CodeLanguage.KOTLIN_OKHTTP, "raw" to CodeLanguage.RAW_HTTP,
+        )
         private val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private val rng = SecureRandom()
 
@@ -328,7 +435,7 @@ input,select,button{background:var(--panel2);color:var(--text);border:1px solid 
 input:focus,select:focus{outline:none;border-color:var(--blue)}
 button{cursor:pointer}button:hover{border-color:#445572}button.primary{background:var(--blue);border-color:var(--blue);color:#fff}
 .toolbar{display:flex;gap:8px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--border);align-items:center;flex-wrap:wrap}
-.toolbar input{min-width:220px;flex:1;max-width:360px}
+.toolbar input:not([type=checkbox]){min-width:220px;flex:1;max-width:360px}
 .main{display:grid;grid-template-columns:1.15fr 1fr;flex:1;min-height:0}
 @media(max-width:960px){.main{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
 .list-pane{overflow:auto;border-right:1px solid var(--border)}
@@ -364,10 +471,11 @@ pre{margin:0;padding:12px;background:var(--panel);border:1px solid var(--border)
   <button onclick="clearAll()">清空</button>
 </header>
 <div class="toolbar">
-  <input id="q" placeholder="搜索域名、路径、应用、状态码…" oninput="renderList()">
-  <select id="hostSel" onchange="renderList()"><option value="">全部域名</option></select>
-  <select id="methodSel" onchange="renderList()"><option value="">全部方法</option><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
-  <select id="statusSel" onchange="renderList()"><option value="">全部状态</option><option value="2">2xx</option><option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option><option value="err">异常/截断</option></select>
+  <input id="q" placeholder="搜索域名、路径、应用、状态码…" oninput="filtersChanged()">
+  <input id="hostSel" list="hosts" placeholder="全部域名" oninput="filtersChanged()"><datalist id="hosts"></datalist>
+  <select id="methodSel" onchange="filtersChanged()"><option value="">全部方法</option><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
+  <select id="statusSel" onchange="filtersChanged()"><option value="">全部状态</option><option value="2">2xx</option><option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option></select>
+  <label><input type="checkbox" id="issues" onchange="filtersChanged()"> 仅异常</label>
   <span id="countText" style="color:var(--muted);margin-left:auto">0 条</span>
 </div>
 <div class="main">
@@ -385,42 +493,48 @@ function fmtBytes(n){if(n<1024)return n+" B";if(n<1048576)return(n/1024).toFixed
 function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function statusCls(s){if(!s)return"s0";if(s<300)return"s2";if(s<400)return"s3";if(s<500)return"s4";return"s5";}
 function methodCls(m){const l=String(m||"").toLowerCase();return l==="get"?"m-get":l==="post"?"m-post":(l==="put"||l==="patch")?"m-put":l==="delete"?"m-delete":"";}
-async function poll(){
-  if(paused) return;
+let pollVersion=0, filterTimer, language="curl";
+const hostOptions=new Set();
+function filters(){
+  const params=new URLSearchParams();
+  for(const [name,id] of [["q","q"],["host","hostSel"],["method","methodSel"]]){
+    const value=document.getElementById(id).value.trim();
+    if(value) params.set(name,value);
+  }
+  const status=document.getElementById("statusSel").value;
+  if(status) params.set("status",status+"xx");
+  if(document.getElementById("issues").checked) params.set("issues","1");
+  return params;
+}
+function filtersChanged(){
+  pollVersion++;
+  clearTimeout(filterTimer);
+  filterTimer=setTimeout(()=>poll(true),150);
+}
+async function poll(force=false){
+  if(paused && !force) return;
+  const version=++pollVersion;
+  const params=filters();
+  params.set("limit","800");
   try{
-    const [sr,pr]=await Promise.all([fetch("/api/status",{headers:H()}),fetch("/api/packets?limit=800",{headers:H()})]);
+    const [sr,pr]=await Promise.all([fetch("/api/status",{headers:H()}),fetch("/api/packets?"+params,{headers:H()})]);
     if(!sr.ok||!pr.ok) return;
     const st=await sr.json(), pd=await pr.json();
+    if(version!==pollVersion) return;
     const live=st.status==="RUNNING";
     document.getElementById("dot").className="dot"+(live?" live":"");
     document.getElementById("statusText").textContent=(live?"捕获中":"已停止")+(st.targetLabel?" · "+st.targetLabel:" · 全部应用")+" · "+pd.total+" 条 · "+fmtBytes(st.totalBytes||0);
     packets=pd.packets||[];
-    updateHosts();
+    packets.forEach(p=>{if(p.host) hostOptions.add(p.host);});
+    document.getElementById("hosts").innerHTML=[...hostOptions].sort().map(h=>'<option value="'+esc(h)+'"></option>').join("");
+    document.getElementById("countText").textContent=packets.length+" / "+pd.total+" 条";
     renderList();
   }catch(e){document.getElementById("statusText").textContent="连接断开，重试中…";}
 }
-function updateHosts(){
-  const sel=document.getElementById("hostSel"), cur=sel.value;
-  const hosts=[...new Set(packets.map(p=>p.host).filter(Boolean))].sort();
-  sel.innerHTML='<option value="">全部域名 ('+hosts.length+')</option>'+hosts.map(h=>'<option'+(h===cur?' selected':'')+'>'+esc(h)+'</option>').join('');
-}
 function renderList(){
-  const q=document.getElementById("q").value.trim().toLowerCase();
-  const host=document.getElementById("hostSel").value;
-  const method=document.getElementById("methodSel").value;
-  const st=document.getElementById("statusSel").value;
-  const list=packets.filter(p=>{
-    if(host && p.host!==host) return false;
-    if(method && p.method!==method) return false;
-    if(st==="err" && !p.truncated && !p.decodingNote && !(p.status>=400)) return false;
-    if(st && st!=="err" && Math.floor((p.status||0)/100)!==Number(st)) return false;
-    if(q && !(p.host+" "+p.path+" "+p.app+" "+p.method+" "+(p.status||"")).toLowerCase().includes(q)) return false;
-    return true;
-  });
-  document.getElementById("countText").textContent=list.length+" / "+packets.length+" 条";
-  document.getElementById("tbody").innerHTML=list.map(p=>'<tr class="'+(p.id===selectedId?'selected':'')+'" onclick="selectPacket('+p.id+')">'
+  document.getElementById("tbody").innerHTML=packets.map(p=>'<tr class="'+(p.idText===selectedId?'selected':'')+'" data-id="'+esc(p.idText)+'" onclick="selectPacket(this.dataset.id)">'
     +'<td class="'+methodCls(p.method)+'">'+esc(p.method)+'</td>'
-    +'<td><span class="badge '+statusCls(p.status)+'">'+(p.status??p.direction)+'</span></td>'
+    +'<td><span class="badge '+statusCls(p.status)+'">'+esc(p.status??p.direction)+'</span></td>'
     +'<td title="'+esc(p.host)+'">'+esc(p.host)+'</td>'
     +'<td title="'+esc(p.path)+'">'+esc(p.path)+'</td>'
     +'<td style="color:var(--muted)">'+esc(p.kind)+'</td>'
@@ -428,15 +542,19 @@ function renderList(){
     +'<td style="color:var(--muted)">'+(p.durationMs!=null?p.durationMs+'ms':'-')+'</td></tr>').join('');
 }
 async function selectPacket(id){
-  selectedId=id; renderList();
+  selectedId=id; selectedDetail=null; renderDetail(); renderList();
   const r=await fetch("/api/packet?id="+id,{headers:H()});
   if(!r.ok) return;
-  selectedDetail=await r.json();
+  const detail=await r.json();
+  if(selectedId!==id) return;
+  selectedDetail=detail;
   renderDetail();
 }
 function renderDetail(){
   const p=selectedDetail, pane=document.getElementById("detailPane");
   if(!p){pane.innerHTML='<div class="empty">点击左侧任意请求查看详情</div>';return;}
+  const frames=p.webSocketMessages||[];
+  if(activeTab==="ws" && !frames.length) activeTab="resp";
   let body="";
   if(activeTab==="req"){
     body=(p.requestHeaders?'<details open><summary>Request Headers</summary><pre>'+esc(p.requestHeaders)+'</pre></details>':'')
@@ -444,6 +562,14 @@ function renderDetail(){
   } else if(activeTab==="resp"){
     body=(p.responseHeaders?'<details><summary>Response Headers</summary><pre>'+esc(p.responseHeaders)+'</pre></details>':'')
       +'<div><div style="color:var(--muted);margin-bottom:6px">Response Body · '+fmtBytes(p.responseSize||0)+(p.responseMime?' · '+esc(p.responseMime):'')+'</div><pre>'+esc(p.responseBody||'（正文为空）')+'</pre></div>';
+  } else if(activeTab==="ws"){
+    body=frames.map(m=>'<details open><summary>'+(m.outgoing?'↑ 发送':'↓ 接收')+' · '+esc(m.opcodeName)
+      +' · '+fmtBytes(m.byteCount)+(m.truncated?' · 截断':'')+'</summary><pre>'+esc(m.textPreview)+'</pre></details>').join('');
+  } else if(activeTab==="cookies"){
+    body=["request","response"].map(key=>'<details open><summary>'+key+' Cookies</summary><pre>'+
+      esc(p.cookies[key].length?JSON.stringify(p.cookies[key],null,2):'（无 Cookie）')+'</pre></details>').join('');
+  } else if(activeTab==="replay"){
+    body='<pre>'+esc(p.replayText||'点击“重发请求”查看响应')+'</pre>';
   } else {
     body='<div class="meta-grid">'
       +'<div class="meta-k">应用</div><div>'+esc(p.app)+' ('+esc(p.packageName)+')</div>'
@@ -451,28 +577,61 @@ function renderDetail(){
       +'<div class="meta-k">协议 / Stream</div><div>'+esc(p.protocol)+(p.streamId!=null?' · stream '+p.streamId:'')+'</div>'
       +'<div class="meta-k">耗时 / 流量</div><div>'+(p.durationMs!=null?p.durationMs+' ms':'-')+' · '+fmtBytes(p.bytes)+'</div>'
       +'<div class="meta-k">连接 ID</div><div style="font-family:var(--mono)">'+esc(p.connectionId)+'</div>'
-      +'</div><details open><summary>cURL</summary><pre>'+esc(p.curl)+'</pre></details>';
+      +'</div><select aria-label="代码语言" onchange="language=this.value;renderDetail()">'
+      +Object.entries({curl:'cURL',python:'Python',fetch:'JS Fetch',okhttp:'Kotlin OkHttp',raw:'Raw'}).map(([key,label])=>
+        '<option value="'+key+'" '+(language===key?'selected':'')+'>'+label+'</option>').join('')
+      +'</select> <button '+(p.code[language]==null?'disabled':'')+' onclick="copyText(selectedDetail.code[language],this)">复制代码</button><pre>'
+      +esc(p.code[language]??p.codeError)+'</pre>';
   }
   pane.innerHTML='<div class="detail-head">'
     +'<div class="detail-actions"><span class="badge '+statusCls(p.status)+'">'+(p.status??'-')+'</span><b class="'+methodCls(p.method)+'">'+esc(p.method)+'</b><span>'+esc(p.protocol)+'</span><div class="spacer"></div>'
     +'<button onclick="copyText(selectedDetail.url,this)">复制 URL</button>'
-    +'<button class="primary" onclick="copyText(selectedDetail.curl,this)">复制 cURL</button>'
+    +'<button class="primary" onclick="replayPacket()" '+(p.replaying?'disabled':'')+'>重发请求</button>'
     +'<button onclick="copyText(activeTab===\'req\'?selectedDetail.requestBody:selectedDetail.responseBody,this)">复制正文</button></div>'
     +'<div class="detail-url">'+esc(p.url)+'</div></div>'
     +'<div class="tabs">'
     +'<div class="tab '+(activeTab==="resp"?"active":"")+'" onclick="activeTab=\'resp\';renderDetail()">响应</div>'
+    +(frames.length?'<div class="tab '+(activeTab==="ws"?"active":"")+'" onclick="activeTab=\'ws\';renderDetail()">WebSocket ('+frames.length+')</div>':'')
     +'<div class="tab '+(activeTab==="req"?"active":"")+'" onclick="activeTab=\'req\';renderDetail()">请求</div>'
-    +'<div class="tab '+(activeTab==="info"?"active":"")+'" onclick="activeTab=\'info\';renderDetail()">信息 & cURL</div>'
+    +'<div class="tab '+(activeTab==="info"?"active":"")+'" onclick="activeTab=\'info\';renderDetail()">信息 & 代码</div>'
+    +'<div class="tab '+(activeTab==="cookies"?"active":"")+'" onclick="activeTab=\'cookies\';renderDetail()">Cookies</div>'
+    +'<div class="tab '+(activeTab==="replay"?"active":"")+'" onclick="activeTab=\'replay\';renderDetail()">重发响应</div>'
     +'</div><div class="detail-body">'
     +(p.truncated?'<div class="warn">提示：该报文已触发截断上限。</div>':'')
     +(p.decodingNote?'<div class="warn">'+esc(p.decodingNote)+'</div>':'')
     +body+'</div>';
 }
-function copyText(t,btn){navigator.clipboard?.writeText(t||"").then(()=>{const old=btn.textContent;btn.textContent="已复制";setTimeout(()=>btn.textContent=old,1200);});}
+async function replayPacket(){
+  const detail=selectedDetail;
+  if(!detail || detail.replaying) return;
+  detail.replaying=true; detail.replayText="正在重发…"; activeTab="replay"; renderDetail();
+  try{
+    const response=await fetch("/api/replay",{method:"POST",headers:{...H(),"Content-Type":"application/json"},
+      body:JSON.stringify({id:detail.idText})});
+    const r=await response.json();
+    if(!response.ok) throw Error(r.error||response.statusText);
+    detail.replayText=[r.statusCode?[r.protocol,r.statusCode,r.statusMessage].join(" "):"",r.durationMs+" ms",r.finalUrl,
+      r.error,r.truncated?"响应已截断":"",r.headersText,r.bodyPreview].filter(Boolean).join("\n\n");
+  }catch(e){detail.replayText="重发失败："+e.message;}
+  finally{detail.replaying=false;if(selectedDetail===detail) renderDetail();}
+}
+async function copyText(t,btn){
+  let field;
+  try{
+    if(navigator.clipboard) await navigator.clipboard.writeText(t||"");
+    else{
+      field=document.createElement("textarea");field.value=t||"";document.body.append(field);field.select();
+      if(!document.execCommand("copy")) throw Error();
+    }
+    btn.textContent="已复制";
+  }catch(e){btn.textContent="复制失败";}
+  finally{if(field) field.remove();}
+}
 function togglePause(){paused=!paused;document.getElementById("pauseBtn").textContent=paused?"恢复刷新":"暂停刷新";}
-function downloadFile(ep){location.href=ep+"?token="+encodeURIComponent(TOKEN);}
-async function clearAll(){await fetch("/api/clear",{method:"POST",headers:H()});selectedId=null;selectedDetail=null;renderDetail();poll();}
-poll(); setInterval(poll, 1200);
+function downloadFile(ep){const params=filters();params.set("token",TOKEN);location.href=ep+"?"+params;}
+async function clearAll(){await fetch("/api/clear",{method:"POST",headers:H()});selectedId=null;selectedDetail=null;renderDetail();hostOptions.clear();poll(true);}
+async function refreshLoop(){try{await poll();}finally{setTimeout(refreshLoop,1200);}}
+refreshLoop();
 </script></body></html>"""
     }
 }

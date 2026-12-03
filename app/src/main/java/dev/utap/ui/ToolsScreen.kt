@@ -2,6 +2,19 @@ package dev.utap.ui
 
 import android.content.ClipData
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.automirrored.outlined.CompareArrows
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.utap.data.ReplayTaskManager
+import dev.utap.data.ReplayTaskStatus
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -30,7 +43,91 @@ import kotlinx.coroutines.withContext
 private const val MaxToolInputChars = 262144
 
 @Composable fun ToolsScreen(initial: String = "", wide: Boolean = false) {
-    ToolsWorkbench(initial, wide, onBack = null)
+    if (initial.isNotBlank()) {
+        ToolsWorkbench(initial, wide, onBack = null)
+        return
+    }
+    var activeTool by rememberSaveable { mutableStateOf<String?>(null) }
+    var composeRequest by remember { mutableStateOf(false) }
+    val back = { activeTool = null }
+    BackHandler(enabled = activeTool != null, onBack = back)
+    if (composeRequest) ReplayDialog(packet = null) { composeRequest = false }
+    when (activeTool) {
+        "codec" -> ToolsWorkbench("", wide, onBack = back)
+        "ws" -> WebSocketClientTool(back)
+        "tasks" -> ReplayTasksTool(back)
+        "diff" -> TextDiffTool(back)
+        "aes" -> AesManualTool(back)
+        "hash" -> HashTool(back)
+        "jwt" -> JwtTool(back)
+        "time" -> TimestampTool(back)
+        "regex" -> RegexTesterTool(back)
+        "qr" -> QrGeneratorTool(back)
+        "unicode" -> UnicodeTool(back)
+        else -> ToolboxGrid(wide) { if (it == "http") composeRequest = true else activeTool = it }
+    }
+}
+
+private data class ToolTile(val id: String, val title: String, val icon: ImageVector, val subtitle: String = "")
+
+private val toolboxGroups = listOf(
+    "请求与调试" to listOf(
+        ToolTile("http", "HTTP 构造器", Icons.AutoMirrored.Outlined.Send),
+        ToolTile("ws", "WebSocket 客户端", Icons.Outlined.SyncAlt),
+        ToolTile("tasks", "定时重放任务", Icons.Outlined.Repeat),
+    ),
+    "查看与转换" to listOf(
+        ToolTile("codec", "链式编解码", Icons.Outlined.DataObject, "JSON / Base64 / Gzip / Brotli / PB"),
+        ToolTile("diff", "文本 Diff", Icons.AutoMirrored.Outlined.CompareArrows),
+    ),
+    "加密与认证" to listOf(
+        ToolTile("aes", "AES 加解密", Icons.Outlined.Lock),
+        ToolTile("hash", "Hash / HMAC", Icons.Outlined.Tag),
+        ToolTile("jwt", "JWT 解码", Icons.Outlined.Key),
+    ),
+    "实用工具" to listOf(
+        ToolTile("qr", "二维码生成", Icons.Outlined.QrCode2),
+        ToolTile("time", "时间戳转换", Icons.Outlined.Schedule),
+        ToolTile("regex", "正则测试", Icons.AutoMirrored.Outlined.ManageSearch),
+        ToolTile("unicode", "Unicode 转义", Icons.Outlined.Translate),
+    ),
+)
+
+@Composable
+private fun ToolboxGrid(wide: Boolean, open: (String) -> Unit) {
+    val tasks by ReplayTaskManager.shared.tasks.collectAsStateWithLifecycle()
+    val running = tasks.count { it.status == ReplayTaskStatus.RUNNING }
+    val colors = MaterialTheme.colorScheme
+    val semantic = LocalUTapColors.current
+    val tints = listOf(semantic.info to semantic.infoContainer, colors.primary to colors.primaryContainer,
+        semantic.accent to semantic.accentContainer, semantic.success to semantic.successContainer)
+    LazyVerticalGrid(GridCells.Fixed(if (wide) 3 else 2), modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(span = { GridItemSpan(maxLineSpan) }) { PageHeading("工具箱") }
+        toolboxGroups.forEachIndexed { index, (group, tiles) ->
+            item(key = group, span = { GridItemSpan(maxLineSpan) }) {
+                Text(group, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
+            }
+            tiles.forEach { tile ->
+                item(key = tile.id) {
+                    Surface(onClick = { open(tile.id) }, shape = MaterialTheme.shapes.large,
+                        color = colors.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Surface(shape = CircleShape, color = tints[index].second) {
+                                    Icon(tile.icon, null, Modifier.padding(9.dp).size(22.dp), tint = tints[index].first)
+                                }
+                                if (tile.id == "tasks" && running > 0) Badge { Text("$running") }
+                            }
+                            Text(tile.title, style = MaterialTheme.typography.titleSmall)
+                            if (tile.subtitle.isNotEmpty()) SmallLabel(tile.subtitle)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable internal fun ToolsWorkbench(initial: String, wide: Boolean, onBack: (() -> Unit)?) {

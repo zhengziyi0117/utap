@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Block
@@ -19,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.utap.data.*
@@ -29,11 +31,14 @@ val RequestFilterSaver = listSaver<RequestFilter, Any>(
             filter.query, filter.area.name, filter.domains.joinToString("\n"), filter.excluded.joinToString("\n"),
             filter.subdomains, filter.kinds.joinToString(",") { it.name }, filter.methods.joinToString(","),
             filter.statuses.joinToString(","), filter.protocol, filter.onlyIssues, filter.order.name, filter.app,
+            filter.useRegex, filter.caseSensitive, filter.minDurationMs ?: -1, filter.maxDurationMs ?: -1,
+            filter.minStatusCode ?: -1, filter.maxStatusCode ?: -1,
         )
     },
     restore = { values ->
         fun strings(index: Int, delimiter: String) =
             (values[index] as String).split(delimiter).filter { it.isNotBlank() }.toSet()
+        fun bound(index: Int) = (values.getOrNull(index) as? Int)?.takeIf { it >= 0 }
         RequestFilter(
             query = values[0] as String, area = SearchArea.valueOf(values[1] as String),
             domains = strings(2, "\n"), excluded = strings(3, "\n"), subdomains = values[4] as Boolean,
@@ -41,6 +46,10 @@ val RequestFilterSaver = listSaver<RequestFilter, Any>(
             statuses = strings(7, ",").map(String::toInt).toSet(), protocol = values[8] as String,
             onlyIssues = values[9] as Boolean, order = RequestOrder.valueOf(values[10] as String),
             app = values.getOrNull(11) as? String ?: "",
+            useRegex = values.getOrNull(12) as? Boolean ?: false,
+            caseSensitive = values.getOrNull(13) as? Boolean ?: false,
+            minDurationMs = bound(14), maxDurationMs = bound(15),
+            minStatusCode = bound(16), maxStatusCode = bound(17),
         )
     },
 )
@@ -170,6 +179,20 @@ fun AdvancedFilters(filter: RequestFilter, onApply: (RequestFilter) -> Unit, onC
                 FilterChips((0..5).toList(), { if (it == 0) "等待响应" else "${it}xx" }, { it in draft.statuses }) {
                     draft = draft.copy(statuses = draft.statuses.toggled(it))
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BoundField("起始状态码", draft.minStatusCode) { draft = draft.copy(minStatusCode = it) }
+                    BoundField("结束状态码", draft.maxStatusCode) { draft = draft.copy(maxStatusCode = it) }
+                }
+            }
+            FilterSection("耗时区间 (ms)") {
+                FilterChips(listOf(null, 200, 500, 1000), { it?.let { ms -> "≥${ms}ms" } ?: "不限" },
+                    { draft.minDurationMs == it && draft.maxDurationMs == null }) {
+                    draft = draft.copy(minDurationMs = it, maxDurationMs = null)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BoundField("最小 ms", draft.minDurationMs) { draft = draft.copy(minDurationMs = it) }
+                    BoundField("最大 ms", draft.maxDurationMs) { draft = draft.copy(maxDurationMs = it) }
+                }
             }
             FilterSection("请求方法") {
                 FilterChips(PacketReplay.methods, { it }, { it in draft.methods }) {
@@ -183,9 +206,28 @@ fun AdvancedFilters(filter: RequestFilter, onApply: (RequestFilter) -> Unit, onC
             }
             FilterSection("搜索范围") {
                 FilterChips(SearchArea.entries, { it.label }, { it == draft.area }) { draft = draft.copy(area = it) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = draft.useRegex, onClick = { draft = draft.copy(useRegex = !draft.useRegex) },
+                        label = { Text("正则匹配") })
+                    FilterChip(selected = draft.caseSensitive, onClick = { draft = draft.copy(caseSensitive = !draft.caseSensitive) },
+                        label = { Text("区分大小写") })
+                }
             }
         }
     }
+}
+
+@Composable
+private fun RowScope.BoundField(label: String, value: Int?, onChange: (Int?) -> Unit) {
+    OutlinedTextField(
+        value = value?.toString().orEmpty(),
+        onValueChange = { text ->
+            if (text.isEmpty()) onChange(null)
+            else text.toIntOrNull()?.takeIf { it >= 0 }?.let(onChange)
+        },
+        modifier = Modifier.weight(1f), label = { Text(label) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    )
 }
 
 private fun <T> Set<T>.toggled(value: T) = if (value in this) this - value else this + value
