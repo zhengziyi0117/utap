@@ -290,8 +290,10 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
 - **Go 单测与静态检查**：`go test -v ./... && go vet ./...` 全部通过（新增 `TestFormatReadFailDiag` 与 `TestEmbeddedBPFSpecValid` 校验嵌入式 `tls_bpf.o` 全部 6 张 map 与 11 个程序解析正常）。
 - **Android 构建 / 单测 / Lint**：`./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain` 全部通过（`:app:testDebugUnitTest` 200/200 通过、0 失败/错误/跳过，`:app:lintDebug` 与 `lintVitalRelease` 0 错误，生成 `app-release.apk` 15 MB）。
 
-### 未通过 / 待真机验收项
-- 当前远端容器无物理真机或 KVM 模拟器；待用户在真机覆盖安装 `v0.8.0-preview.5` 签名包后复测 Bilibili，确认 `SSL_write` 明文与 HTTP/1.1、HTTP/2 请求路径恢复（如仍出现 `TLS 明文读取失败`，从引擎日志采集 `APK TLS: READ_FAIL` 诊断行）。
+### 真机验收与 `v0.8.0` 正式版晋级
+- 用户在真机覆盖安装 `v0.8.0-preview.5` 实测 Bilibili 后确认问题已恢复（`SSL_write` 明文读取恢复，不再全量退化为 `RESP` 与 `TLS · 发送 · 0 B`）。
+- 基于相同原生探针（`libapkprobes.so` SHA-256 `3ce4d1e8de09487762b952a907e964892b561e6bd80d6707ca12af8cec11b952`）递增版本号至 `0.8.0 (versionCode 16)` 并经 GitHub Actions 发布正式版 `v0.8.0`。
+
 
 
 
