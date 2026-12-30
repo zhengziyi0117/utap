@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -46,7 +47,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.utap.data.*
 import dev.utap.ui.*
 import kotlinx.coroutines.CancellationException
@@ -164,66 +168,68 @@ private val destinations = listOf(
     Destination("抓包", Icons.Filled.Radar, Icons.Outlined.Radar),
     Destination("分析", Icons.Filled.Analytics, Icons.Outlined.Analytics),
     Destination("工具", Icons.Filled.DataObject, Icons.Outlined.DataObject),
-    Destination("设置", Icons.Filled.Tune, Icons.Outlined.Tune),
+    Destination("设置", Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
 @Composable private fun BrandMark() {
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.requiredSize(34.dp).clip(RoundedCornerShape(10.dp)).background(colors.primaryContainer), contentAlignment = Alignment.Center) {
-        Icon(painterResource(R.drawable.ic_utap_mark), null, Modifier.requiredSize(22.dp), tint = colors.onPrimaryContainer)
+    Box(Modifier.requiredSize(30.dp).clip(RoundedCornerShape(9.dp)).background(colors.primary), contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.ic_utap_mark), null, Modifier.requiredSize(22.dp), tint = colors.onPrimary)
     }
 }
 
-@Composable private fun TargetAppPill(config: CaptureConfig, locked: Boolean, onPick: () -> Unit) {
+@Composable private fun CaptureTarget(config: CaptureConfig, locked: Boolean, showBrand: Boolean, onPick: () -> Unit) {
     val label = if (config.targetPackage.isBlank()) "全部应用" else config.targetLabel.ifBlank { config.targetPackage }
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onPick, enabled = !locked, shape = CircleShape, color = colors.surfaceContainerHigh,
-        modifier = Modifier.semantics { contentDescription = "抓包目标，$label" },
-    ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (showBrand) {
+            Text("uTap", style = MaterialTheme.typography.titleMedium)
+            VerticalDivider(Modifier.padding(start = 12.dp).height(18.dp))
+        }
+        Surface(
+            onClick = onPick, enabled = !locked, shape = MaterialTheme.shapes.small,
+            modifier = Modifier.semantics { contentDescription = "抓包目标，$label" },
         ) {
-            if (config.targetPackage.isBlank()) Icon(Icons.Outlined.Apps, null, Modifier.size(22.dp))
-            else AppAvatar(label, 22.dp, config.targetPackage)
-            Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!locked) Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!locked) Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
+            }
         }
     }
 }
 
-@Composable private fun CaptureFab(state: UiState, modifier: Modifier, onClick: () -> Unit) {
+@Composable private fun CaptureButton(status: CaptureState, onClick: () -> Unit) {
+    val active = status == CaptureState.RUNNING || status == CaptureState.STARTING
     val colors = MaterialTheme.colorScheme
-    val (container, content) = when (state.status) {
-        CaptureState.STARTING -> colors.secondaryContainer to colors.onSecondaryContainer
-        CaptureState.RUNNING -> colors.errorContainer to colors.onErrorContainer
-        else -> colors.primaryContainer to colors.onPrimaryContainer
+    Button(
+        onClick = onClick, shape = MaterialTheme.shapes.medium,
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        colors = if (active) ButtonDefaults.buttonColors(colors.errorContainer, colors.onErrorContainer)
+            else ButtonDefaults.buttonColors(),
+        modifier = Modifier.semantics { contentDescription = if (active) "停止抓包" else "开始抓包" },
+    ) {
+        if (status == CaptureState.STARTING) CircularProgressIndicator(Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+        else Icon(if (active) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(if (active) "停止" else "开始", maxLines = 1)
     }
-    ExtendedFloatingActionButton(
-        onClick = onClick, modifier = modifier, containerColor = container, contentColor = content,
-        icon = {
-            when (state.status) {
-                CaptureState.STARTING -> CircularProgressIndicator(Modifier.size(18.dp), color = content, strokeWidth = 2.dp)
-                CaptureState.RUNNING -> Icon(Icons.Outlined.Stop, "停止抓包")
-                else -> Icon(Icons.Outlined.PlayArrow, null)
-            }
-        },
-        text = {
-            val label = when (state.status) {
-                CaptureState.STARTING -> "挂载中"
-                CaptureState.RUNNING -> "%02d:%02d · ${state.packets.size} 条".format(state.elapsed / 60, state.elapsed % 60)
-                else -> "开始抓包"
-            }
-            Text(label, maxLines = 1)
-        },
-    )
+}
+
+private enum class CaptureMenu(val title: String) {
+    MAIN("更多抓包操作"), FILES("会话与文件"), TOOLS("抓包工具"), EXPORT("导出当前列表")
+}
+
+@Composable private fun SubmenuItem(menu: CaptureMenu, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(menu.title) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
+        trailingIcon = { Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp)) },
+        enabled = enabled, onClick = onClick)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun UTapApp(state: UiState, vm: CaptureViewModel, onEnterPip: (() -> Unit)?) {
     var page by key("fourDestinations") { rememberSaveable { mutableIntStateOf(0) } }
+    var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
     val capturePageState = rememberSaveableStateHolder()
     var selected by rememberSaveable { mutableStateOf<Long?>(null) }
     var inspectedFavorite by remember { mutableStateOf<Packet?>(null) }
@@ -237,7 +243,6 @@ private val destinations = listOf(
     var showCryptoRules by remember { mutableStateOf(false) }
     var diffPair by remember { mutableStateOf<Pair<Packet, Packet>?>(null) }
     var showHighlightRules by remember { mutableStateOf(false) }
-    var multiSelectTrigger by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
     var composeRequest by rememberSaveable { mutableStateOf(false) }
     var replayPacket by remember { mutableStateOf<Packet?>(null) }
@@ -245,6 +250,7 @@ private val destinations = listOf(
     var showLibs by remember { mutableStateOf(false) }
     var showWebInspector by remember { mutableStateOf(false) }
     var criteria by rememberSaveable(stateSaver = RequestFilterSaver) { mutableStateOf(RequestFilter()) }
+    var groupByDomain by rememberSaveable { mutableStateOf(false) }
     var preparingExport by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -253,13 +259,34 @@ private val destinations = listOf(
     val clipboard = LocalClipboard.current
     val running = state.status == CaptureState.RUNNING
     val targetLocked = running || state.status == CaptureState.STARTING
+    val updates = viewModel<UpdateViewModel>()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (!targetLocked) updates.check(manual = false)
+    }
+    LaunchedEffect(updates.prompt, targetLocked) {
+        val version = updates.prompt ?: return@LaunchedEffect
+        if (targetLocked) return@LaunchedEffect
+        if (page != 3 || settingsPage != SettingsPage.UPDATES) {
+            val result = snackbar.showSnackbar("发现新版本 v$version", "查看", duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed) {
+                closeDetail()
+                settingsPage = SettingsPage.UPDATES
+                page = 3
+            }
+        }
+        updates.dismissPrompt()
+    }
     val target = state.config.targetPackage
-    var frozen by remember { mutableStateOf<List<Packet>?>(null) }
-    LaunchedEffect(state.packets.isEmpty()) { if (state.packets.isEmpty()) frozen = null }
     val inHistory = state.activeHistorySession != null
-    LaunchedEffect(inHistory) { if (inHistory) frozen = null }
+    var frozen by remember(running, inHistory, state.packets.isEmpty()) { mutableStateOf<List<Packet>?>(null) }
     val snapshot = if (inHistory) state.historyPackets else (frozen ?: state.packets)
     val source = remember(snapshot, target, state.targetUid, inHistory) { if (inHistory) snapshot else state.packetsForTarget(snapshot) }
+    var multiSelect by rememberSaveable(page, state.activeHistorySession?.id, source.isEmpty()) { mutableStateOf(false) }
+    LaunchedEffect(state.historyPackets, criteria.protocol) {
+        if (criteria.protocol == "HTTP/3" && !RequestFilter.http3Available(state.historyPackets, inHistory)) {
+            criteria = criteria.copy(protocol = "")
+        }
+    }
     val filtered = remember(source, criteria) { criteria.apply(source) }
     val togglePause = { frozen = if (frozen == null) state.packets else null }
     val onToast: (String) -> Unit = { message ->
@@ -415,6 +442,7 @@ private val destinations = listOf(
         criteria = if (exclude) {
             criteria.copy(excluded = criteria.excluded + key, domains = criteria.domains - key)
         } else {
+            groupByDomain = false
             criteria.copy(domains = setOf(key), excluded = criteria.excluded - key, subdomains = false)
         }
         closeDetail()
@@ -511,7 +539,9 @@ private val destinations = listOf(
             containerColor = colors.surface,
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                if (!wide) NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
+                if (!wide && (page != 3 || settingsPage == SettingsPage.HOME)) NavigationBar(
+                    containerColor = colors.surfaceContainer, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
                     destinations.forEachIndexed { i, item ->
                         NavigationBarItem(
                             selected = page == i,
@@ -522,78 +552,102 @@ private val destinations = listOf(
                     }
                 }
             },
-            floatingActionButton = {
-                if (page == 0) CaptureFab(
-                    state, Modifier.padding(end = if (sideBySideDetail && packet != null) detailWidth else 0.dp), vm::toggle,
-                )
-            },
             topBar = {
-                TopAppBar(
+                if (page != 3) TopAppBar(
                     title = {
-                        if (page == 0) TargetAppPill(state.config, targetLocked) { appPicker = true }
+                        if (page == 0) CaptureTarget(state.config, targetLocked, maxWidth >= 360.dp) { appPicker = true }
                         else Text("uTap", style = MaterialTheme.typography.titleLarge)
                     },
                     navigationIcon = { BrandMark() },
-                    modifier = Modifier.padding(horizontal = margin - 4.dp),
+                    modifier = Modifier.padding(start = margin, end = margin - 8.dp),
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
                     actions = {
-                        if (page != 0) IconButton(onClick = { composeRequest = true }) {
-                            Icon(Icons.AutoMirrored.Outlined.Send, "新建 OkHttp 请求", Modifier.requiredSize(22.dp))
-                        }
-                        if (page == 0) IconButton(onClick = { showHistory = true }) {
-                            BadgedBox(badge = { if (inHistory) Badge() }) { Icon(Icons.Outlined.History, "历史会话") }
-                        }
-                        IconButton(onClick = { showWebInspector = true }) {
-                            BadgedBox(badge = {
-                                if (state.webInspectorRunning) Badge(containerColor = LocalUTapColors.current.success)
-                            }) {
-                                Icon(
-                                    Icons.Outlined.Computer,
-                                    if (state.webInspectorRunning) "电脑大屏协同，运行中" else "电脑大屏协同",
-                                    Modifier.requiredSize(22.dp),
-                                )
+                        if (page != 0) {
+                            IconButton(onClick = { composeRequest = true }) {
+                                Icon(Icons.AutoMirrored.Outlined.Send, "新建 OkHttp 请求", Modifier.requiredSize(22.dp))
                             }
-                        }
-                        if (page == 0) Box {
-                            var overflow by remember { mutableStateOf(false) }
-                            val dismiss = { overflow = false }
-                            IconButton(onClick = { overflow = true }) {
-                                Icon(Icons.Outlined.MoreVert, "更多抓包操作")
+                            IconButton(onClick = { showWebInspector = true }) {
+                                BadgedBox(badge = { if (state.webInspectorRunning) Badge(containerColor = LocalUTapColors.current.success) }) {
+                                    Icon(Icons.Outlined.Computer, "电脑大屏协同", Modifier.requiredSize(22.dp))
+                                }
                             }
-                            DropdownMenu(expanded = overflow, onDismissRequest = dismiss) {
-                                if (onEnterPip != null) ActionMenuItem("悬浮小窗 (画中画)",
-                                    Icons.Outlined.PictureInPictureAlt, dismiss, onClick = onEnterPip)
-                                ActionMenuItem("历史会话 (${state.historySessions.size})", Icons.Outlined.History, dismiss) { showHistory = true }
-                                ActionMenuItem("保存当前会话", Icons.Outlined.Save, dismiss, source.isNotEmpty()) { saveSession(null) }
-                                ActionMenuItem("导入 HAR / JSON", Icons.Outlined.FileOpen, dismiss) { importSessionDoc.launch(importTypes) }
-                                ActionMenuItem("收藏夹 (${state.favorites.size})", Icons.Outlined.StarOutline, dismiss) { showFavorites = true }
-                                ActionMenuItem("高亮与已读规则", Icons.Outlined.Tune, dismiss) { showHighlightRules = true }
-                                ActionMenuItem("自动解密规则 (${state.cryptoRules.count { it.enabled }})", Icons.Outlined.EnhancedEncryption, dismiss) { showCryptoRules = true }
-                                ActionMenuItem("域名拦截 (${state.blockRules.count { it.enabled }})", Icons.Outlined.GppBad, dismiss) { showBlockRules = true }
-                                ActionMenuItem("多选批量操作", Icons.Outlined.Checklist, dismiss, filtered.isNotEmpty()) { multiSelectTrigger++ }
-                                HorizontalDivider()
-                                ActionMenuItem("新建 OkHttp 请求", Icons.AutoMirrored.Outlined.Send, dismiss) { composeRequest = true }
-                                if (running && target.isNotBlank()) {
-                                    ActionMenuItem("冷重启目标应用", Icons.Outlined.RestartAlt, dismiss) {
-                                        vm.relaunchTarget { result ->
-                                            onToast(if (result.isSuccess) "已冷重启目标应用" else "重启失败：${result.exceptionOrNull()?.message}")
+                        } else {
+                            CaptureButton(state.status, vm::toggle)
+                            Box {
+                                var menu by remember { mutableStateOf<CaptureMenu?>(null) }
+                                val dismiss = { menu = null }
+                                IconButton(onClick = { menu = CaptureMenu.MAIN }) {
+                                    BadgedBox(badge = { if (state.webInspectorRunning) Badge(containerColor = LocalUTapColors.current.success) }) {
+                                        Icon(Icons.Outlined.MoreVert, CaptureMenu.MAIN.title)
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = menu != null, onDismissRequest = dismiss,
+                                    shape = MaterialTheme.shapes.large, containerColor = colors.surfaceContainerLowest,
+                                ) {
+                                    val current = menu ?: return@DropdownMenu
+                                    if (current != CaptureMenu.MAIN) {
+                                        DropdownMenuItem(
+                                            text = { Text(current.title, style = MaterialTheme.typography.titleMedium) },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回上级菜单") },
+                                            onClick = { menu = if (current == CaptureMenu.EXPORT) CaptureMenu.FILES else CaptureMenu.MAIN },
+                                        )
+                                        HorizontalDivider()
+                                    }
+                                    val canExport = filtered.isNotEmpty() && !preparingExport
+                                    when (current) {
+                                        CaptureMenu.MAIN -> {
+                                            ActionMenuItem(if (frozen == null) "暂停实时显示" else "恢复实时显示",
+                                                if (frozen == null) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                                dismiss, !inHistory && running && (source.isNotEmpty() || frozen != null), onClick = togglePause)
+                                            ActionMenuItem(if (multiSelect) "退出多选" else "多选记录",
+                                                Icons.Outlined.Checklist, dismiss, filtered.isNotEmpty() || multiSelect) { multiSelect = !multiSelect }
+                                            HorizontalDivider()
+                                            SubmenuItem(CaptureMenu.FILES, Icons.Outlined.Folder) { menu = CaptureMenu.FILES }
+                                            SubmenuItem(CaptureMenu.TOOLS, Icons.Outlined.Build) { menu = CaptureMenu.TOOLS }
+                                            HorizontalDivider()
+                                            DropdownMenuItem(
+                                                text = { Text("清空实时记录") },
+                                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(20.dp)) },
+                                                colors = MenuDefaults.itemColors(textColor = colors.error, leadingIconColor = colors.error),
+                                                enabled = !inHistory && source.isNotEmpty(),
+                                                onClick = { dismiss(); confirmClear = true },
+                                            )
+                                        }
+                                        CaptureMenu.FILES -> {
+                                            ActionMenuItem("历史会话", Icons.Outlined.History, dismiss) { showHistory = true }
+                                            ActionMenuItem("收藏夹", Icons.Outlined.StarOutline, dismiss) { showFavorites = true }
+                                            ActionMenuItem("保存当前会话", Icons.Outlined.Save, dismiss, source.isNotEmpty()) { saveSession(null) }
+                                            HorizontalDivider()
+                                            ActionMenuItem("导入 HAR / JSON", Icons.Outlined.FileOpen, dismiss) { importSessionDoc.launch(importTypes) }
+                                            SubmenuItem(CaptureMenu.EXPORT, Icons.Outlined.FileDownload, canExport) { menu = CaptureMenu.EXPORT }
+                                        }
+                                        CaptureMenu.EXPORT -> {
+                                            ActionMenuItem("导出 HAR 1.2", Icons.Outlined.FileDownload, dismiss, canExport) { export(filtered, ExportFormat.HAR) }
+                                            ActionMenuItem("导出 JSON", Icons.Outlined.FileDownload, dismiss, canExport) { export(filtered, ExportFormat.JSON) }
+                                        }
+                                        CaptureMenu.TOOLS -> {
+                                            if (onEnterPip != null) ActionMenuItem("悬浮小窗", Icons.Outlined.PictureInPictureAlt, dismiss, onClick = onEnterPip)
+                                            ActionMenuItem(if (state.webInspectorRunning) "电脑协同 · 运行中" else "电脑协同",
+                                                Icons.Outlined.Computer, dismiss) { showWebInspector = true }
+                                            if (running || state.attachedLibs.isNotEmpty()) HorizontalDivider()
+                                            if (running && target.isNotBlank()) {
+                                                ActionMenuItem("冷重启目标应用", Icons.Outlined.RestartAlt, dismiss) {
+                                                    vm.relaunchTarget { result ->
+                                                        onToast(if (result.isSuccess) "已冷重启目标应用" else "重启失败：${result.exceptionOrNull()?.message}")
+                                                    }
+                                                }
+                                            }
+                                            if (running && target.isBlank()) {
+                                                ActionMenuItem("发送自检请求", Icons.Outlined.NetworkCheck, dismiss) { vm.testRequest() }
+                                            }
+                                            if (state.attachedLibs.isNotEmpty()) {
+                                                ActionMenuItem("已挂载的 TLS 库", Icons.Outlined.Layers, dismiss) { showLibs = true }
+                                            }
                                         }
                                     }
                                 }
-                                if (running && target.isBlank()) {
-                                    ActionMenuItem("发送自检请求", Icons.Outlined.NetworkCheck, dismiss) { vm.testRequest() }
-                                }
-                                if (state.attachedLibs.isNotEmpty()) {
-                                    ActionMenuItem("查看已挂载 TLS 库", Icons.Outlined.Layers, dismiss) { showLibs = true }
-                                }
-                                HorizontalDivider()
-                                ActionMenuItem(if (frozen == null) "暂停实时显示" else "恢复实时显示",
-                                    if (frozen == null) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, dismiss, enabled = !inHistory, onClick = togglePause)
-                                val canExport = filtered.isNotEmpty() && !preparingExport
-                                ActionMenuItem("导出 HAR 1.2", Icons.Outlined.FileDownload, dismiss, canExport) { export(filtered, ExportFormat.HAR) }
-                                ActionMenuItem("导出 JSON", Icons.Outlined.FileDownload, dismiss, canExport) { export(filtered, ExportFormat.JSON) }
-                                ActionMenuItem("清空实时记录", Icons.Outlined.DeleteOutline, dismiss, !inHistory && source.isNotEmpty()) { confirmClear = true }
                             }
                         }
                     },
@@ -620,7 +674,9 @@ private val destinations = listOf(
                             when (current) {
                                 0 -> capturePageState.SaveableStateProvider("capture") {
                                     CaptureScreen(
-                                        source = source, filtered = filtered, captureActive = targetLocked,
+                                        source = source, filtered = filtered, status = state.status, elapsed = state.elapsed,
+                                        showApp = inHistory || target.isBlank(),
+                                        groupByDomain = groupByDomain, onGroup = { groupByDomain = it },
                                         paused = frozen != null, onTogglePause = togglePause,
                                         wide = wide, selected = selected, onPacket = {
                                             inspectedFavorite = null
@@ -629,8 +685,7 @@ private val destinations = listOf(
                                         },
                                         onReplay = { replayPacket = it },
                                         onCopyUrl = { copyPacket(it, false) }, onCopyCurl = { copyPacket(it, true) },
-                                        onDomain = onDomain, onExport = { export(filtered, it) }, preparingExport = preparingExport,
-                                        onClear = { confirmClear = true },
+                                        onDomain = onDomain, preparingExport = preparingExport,
                                         activeHistorySession = state.activeHistorySession,
                                         onExitHistory = { closeDetail(); vm.exitHistorySession() },
                                         favorites = state.favorites, onToggleFavorite = ::toggleFavorite,
@@ -651,23 +706,25 @@ private val destinations = listOf(
                                             }.onFailure { onToast(it.message ?: "无效域名") }
                                         },
                                         onComparePackets = { left, right -> diffPair = left to right },
-                                        onExportPackets = ::export, multiSelectTrigger = multiSelectTrigger,
+                                        onExportPackets = ::export, multiSelectMode = multiSelect, onMultiSelect = { multiSelect = it },
                                         criteria = criteria,
                                         onCriteria = { criteria = it },
                                     )
                                 }
                                 1 -> AnalyticsScreen(state, wide) { filter ->
                                     criteria = filter
+                                    groupByDomain = false
                                     closeDetail()
                                     vm.exitHistorySession()
                                     page = 0
                                 }
                                 2 -> ToolsScreen(wide = wide)
                                 else -> SettingsScreen(
-                                    state, vm, wide = wide,
+                                    state, vm, updates, page = settingsPage, onPage = { settingsPage = it }, wide = wide,
                                     onOpenBlockRules = { showBlockRules = true },
                                     onOpenCryptoRules = { showCryptoRules = true },
                                     onOpenWebInspector = { showWebInspector = true },
+                                    onOpenHighlightRules = { showHighlightRules = true },
                                 )
                             }
                         }
@@ -717,6 +774,13 @@ private val destinations = listOf(
         title = { Text("抓包引擎提示") },
         text = { Text(state.message.take(1800), style = MaterialTheme.typography.bodySmall) },
         confirmButton = { TextButton(onClick = vm::dismissMessage) { Text("关闭") } },
-        dismissButton = { TextButton(onClick = { vm.dismissMessage(); closeDetail(); page = 3 }) { Text("检查设置") } },
+        dismissButton = {
+            TextButton(onClick = {
+                vm.dismissMessage()
+                closeDetail()
+                settingsPage = if (state.status == CaptureState.ERROR) SettingsPage.ADVANCED else SettingsPage.HOME
+                page = 3
+            }) { Text("检查设置") }
+        },
     )
 }

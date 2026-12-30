@@ -49,6 +49,23 @@ class HarImporterTest {
 
     private fun har(entry: String) = """{"log":{"version":"1.2","entries":[$entry]}}"""
 
+    @Test fun http3FilterRequiresTaggedHistoryAndMatchesHarAndNativeJson() {
+        val raw = har("""{"request":{"method":"GET","url":"https://example.test/","httpVersion":"h3"}}""")
+        val imported = HarImporter.import(raw).getOrThrow().single()
+        assertEquals("HTTP/3", imported.protocol)
+        val packets = listOf("H3", "http/3.0", "HTTP/2", "QUIC", "HTTP/30").mapIndexed { i, protocol ->
+            native.copy(id = i + 2L, protocol = protocol)
+        }
+        val json = JSONObject().put("events", PacketJsonCodec.encodeAll(packets))
+        val decoded = HarImporter.import(json.toString()).getOrThrow()
+        val filter = RequestFilter(protocol = "HTTP/3")
+        assertTrue(filter.matches(imported))
+        assertEquals(packets.take(2), decoded.filter(filter::matches))
+        assertTrue(RequestFilter.http3Available(decoded, inHistory = true))
+        assertFalse(RequestFilter.http3Available(decoded, inHistory = false))
+        assertFalse(RequestFilter.http3Available(decoded.drop(2), inHistory = true))
+    }
+
     @Test fun importsProxyHarOffsetBinaryBase64EncodedQueryAndRepeatedHeaders() {
         val raw = har("""{
           "startedDateTime":"2024-04-01T12:30:45.123456+08:00","time":42.7,

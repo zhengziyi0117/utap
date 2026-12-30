@@ -75,6 +75,24 @@ class PacketAnalyticsTest {
         assertNull(PacketAnalytics(listOf(third)).latency)
     }
 
+    @Test fun activeFilterChipsRemoveOneDimensionAndKeepSearch() {
+        val query = RequestFilter(query = "feed")
+        assertTrue(query.activeFilters().isEmpty())
+        val filter = query.copy(
+            domains = setOf("example.org"), excluded = setOf("cdn.example.org"), subdomains = true,
+            protocol = "HTTP/2", kinds = setOf(BodyKind.JSON), methods = setOf("GET", "POST"),
+            minStatusCode = 400, maxStatusCode = 599, order = RequestOrder.SIZE, onlyIssues = true,
+        )
+        val chips = filter.activeFilters().toMap()
+        assertEquals(8, chips.size)
+        assertEquals(filter.copy(protocol = ""), chips["HTTP/2"])
+        assertEquals(filter.copy(kinds = emptySet()), chips["JSON"])
+        assertEquals(filter.copy(onlyIssues = false), chips["仅看异常"])
+        assertEquals(filter.copy(minStatusCode = null, maxStatusCode = null), chips["状态码 400–599"])
+        assertTrue(chips.values.contains(filter.copy(domains = emptySet(), excluded = emptySet(), subdomains = false)))
+        assertTrue(chips.values.all { it.query == query.query && it != filter })
+    }
+
     @Test fun savedAppFilterRoundTripsAndLegacyFiltersStillRestore() {
         val filter = RequestFilter(
             app = "one.browser", statuses = setOf(2), domains = setOf("example.org"),

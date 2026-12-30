@@ -39,8 +39,12 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -239,16 +243,6 @@ private fun rememberResponseThumbnail(packet: Packet): ImageBitmap? {
     }
 }
 
-internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
-    BodyKind.JSON, BodyKind.XML, BodyKind.HTML, BodyKind.NDJSON, BodyKind.SSE -> kind.name
-    BodyKind.IMAGE -> "IMG"
-    BodyKind.FORM, BodyKind.MULTIPART -> "FORM"
-    BodyKind.GRPC -> "gRPC"
-    BodyKind.PROTOBUF -> "PB"
-    BodyKind.BINARY -> "BIN"
-    BodyKind.TEXT, null -> null
-}
-
 @Composable fun PacketRow(packet: Packet, wide: Boolean, selected: Boolean, onClick: () -> Unit) {
     PacketRow(packet, wide, selected, onClick, onReplay = null)
 }
@@ -269,6 +263,8 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
     onEnterMultiSelect: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onBlockDomain: (() -> Unit)? = null,
+    showApp: Boolean = true,
+    compact: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -283,7 +279,12 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
     val background = if (selected) colors.secondaryContainer.copy(alpha = .45f) else highlightColors?.second ?: Color.Transparent
     val textModifier = if (dimmedAsRead) Modifier.alpha(.60f) else Modifier
     val thumbnail = rememberResponseThumbnail(packet)
-    val kindLabel = shortKindLabel(RequestFilter.responseKind(packet) ?: RequestFilter.requestKind(packet))
+    val statusInk = when (statusColor(packet.status)) {
+        TagTone.Success -> LocalUTapColors.current.success
+        TagTone.Info -> LocalUTapColors.current.info
+        TagTone.Warning, TagTone.Error -> colors.error
+        else -> colors.onSurfaceVariant
+    }
     Box {
         Row(
             Modifier.fillMaxWidth()
@@ -295,7 +296,9 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
                         drawRect(stripe, Offset(start, 0f), Size(width, size.height))
                     }
                 }
+                .semantics { if (multiSelectMode) toggleableState = ToggleableState(checked) }
                 .combinedClickable(
+                    role = if (multiSelectMode) Role.Checkbox else Role.Button,
                     onClick = if (multiSelectMode) onToggleCheck ?: onClick else onClick,
                     onLongClickLabel = "请求快捷操作",
                     hapticFeedbackEnabled = false,
@@ -304,43 +307,41 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
                         menuExpanded = true
                     }) else null,
                 )
-                .padding(start = 16.dp, end = if (wide) 20.dp else 16.dp, top = 12.dp, bottom = 12.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = if (wide) 20.dp else 16.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (multiSelectMode) Checkbox(checked = checked, onCheckedChange = null)
-            else AppAvatar(packet.app, size = 36.dp, packageName = packet.packageName)
-            Column(textModifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            else if (showApp && (packet.packageName.isNotBlank() || packet.app.isNotBlank() && packet.app != "未知应用")) {
+                Box(Modifier.clearAndSetSemantics { contentDescription = packet.app }) {
+                    AppAvatar(packet.app, size = 24.dp, packageName = packet.packageName)
+                }
+            }
+            Column(textModifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(packet.host, Modifier.weight(1f, fill = false), style = typography.titleSmall,
+                    Text(packet.method, Modifier.widthIn(max = 96.dp), style = typography.labelLarge,
+                        color = colors.primary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(packet.path.substringBefore('?') + if ('?' in packet.path) "?…" else "",
+                        Modifier.weight(1f, fill = false), style = typography.titleSmall, fontFamily = Mono,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (isFavorited) Icon(Icons.Filled.Star, "已收藏", Modifier.size(14.dp), tint = LocalUTapColors.current.warning)
-                    if (RequestFilter.hasIssue(packet)) {
-                        Icon(Icons.Outlined.WarningAmber, "请求异常", Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
+                    if (packet.truncated || packet.decodingNote.isNotBlank()) {
+                        Icon(Icons.Outlined.WarningAmber, if (packet.truncated) "报文截断" else "解码提示",
+                            Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Tag(packet.method, methodColor(packet.method))
-                    Text(packet.path.substringBefore('?') + if ('?' in packet.path) "?…" else "",
-                        style = typography.bodySmall.copy(fontFamily = Mono), color = colors.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                if (!compact) SmallLabel(packet.host.ifBlank { "未知目标" }, maxLines = 1)
             }
             if (thumbnail != null) {
-                Image(thumbnail, "响应缩略图", Modifier.size(34.dp).clip(MaterialTheme.shapes.extraSmall),
+                Image(thumbnail, "响应缩略图", Modifier.size(28.dp).clip(MaterialTheme.shapes.extraSmall),
                     contentScale = ContentScale.Crop)
             }
-            Column(textModifier.widthIn(max = if (wide) 152.dp else 128.dp),
-                horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    kindLabel?.let { Tag(it, TagTone.Neutral) }
-                    packet.status?.let { Tag(it.toString(), statusColor(it)) } ?: Tag(packet.direction)
-                }
-                SmallLabel(buildString {
-                    append(formatBytes(packet.bytes))
-                    append(" · ")
-                    append(packet.durationMs?.let { "${it}ms" } ?: timeOf(packet.timestamp))
-                }, maxLines = 1)
+            Column(textModifier.widthIn(max = 96.dp), horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(packet.status?.toString() ?: packet.direction, style = typography.titleSmall,
+                    color = statusInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!compact) SmallLabel(packet.durationMs?.let { "$it ms" } ?: timeOf(packet.timestamp), maxLines = 1)
             }
         }
         if (menuEnabled) {

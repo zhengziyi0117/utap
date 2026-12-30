@@ -33,7 +33,9 @@ data class RequestFilter(
         if(methods.isNotEmpty() && p.method !in methods) return false
         if(statuses.isNotEmpty() && (p.status?.div(100) ?: 0) !in statuses) return false
         if (!within(p.durationMs, minDurationMs, maxDurationMs) || !within(p.status, minStatusCode, maxStatusCode)) return false
-        if(protocol.isNotEmpty() && !p.protocol.startsWith(protocol)) return false
+        if (protocol == "HTTP/3") {
+            if (!isHttp3(p)) return false
+        } else if (protocol.isNotEmpty() && !p.protocol.startsWith(protocol)) return false
         if (hideUnknownTls && isOpaqueTls(p)) return false
         if (onlyIssues && !hasIssue(p)) return false
         if(kinds.isNotEmpty() && responseKind(p) !in kinds && requestKind(p) !in kinds) return false
@@ -56,6 +58,12 @@ data class RequestFilter(
         fun hasIssue(p: Packet) = p.truncated || p.decodingNote.isNotBlank() || (p.status ?: 0) >= 400
 
         fun isOpaqueTls(p: Packet): Boolean = p.protocol == "TLS"
+
+        // HAR normalizes these versions, but imported uTap JSON preserves the original label.
+        private fun isHttp3(p: Packet) = p.protocol.equals("HTTP/3", true) ||
+            p.protocol.equals("HTTP/3.0", true) || p.protocol.equals("H3", true)
+
+        fun http3Available(packets: List<Packet>, inHistory: Boolean) = inHistory && packets.any(::isHttp3)
 
         fun domain(authority: String): String {
             var value=authority.trim().lowercase().substringAfter("://").substringBefore('/').substringAfterLast('@')
