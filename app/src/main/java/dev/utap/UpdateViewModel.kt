@@ -35,8 +35,10 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var apk by mutableStateOf<File?>(null)
         private set
-    var message by mutableStateOf("")
+    var upToDate by mutableStateOf(false)
         private set
+    private var failure by mutableStateOf<Pair<AppLang, String>?>(null)
+    val errorText get() = failure?.takeIf { it.first == AppI18n.current }?.second
     var prompt by mutableStateOf<String?>(null)
         private set
     val busy get() = checking || progress != null
@@ -55,7 +57,8 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit { putString("channel", value.name); remove("attempt") }
         available = null
         apk = null
-        message = ""
+        failure = null
+        upToDate = false
         dismissPrompt()
     }
 
@@ -65,7 +68,8 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         if (!manual && !shouldCheckUpdates(automatic, prefs.getLong("attempt", 0), now)) return
         prefs.edit { putLong("attempt", now) }
         checking = true
-        message = ""
+        failure = null
+        upToDate = false
         dismissPrompt()
         viewModelScope.launch {
             try {
@@ -76,18 +80,24 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
                         .header("Accept", "application/vnd.github+json").build()
                     client.newCall(request).execute().use { response ->
                         kotlin.check(response.isSuccessful) { "GitHub HTTP ${response.code}" }
-                        val raw = response.body?.string() ?: error("未收到版本信息")
+                        val raw = response.body?.string() ?: error(AppI18n.pick("No release information received", "未收到版本信息", "未收到版本資訊", "バージョン情報を受信できませんでした"))
                         UpdateCatalog.select(if (stable) "[$raw]" else raw, channel, BuildConfig.VERSION_NAME)
                     }
                 }
                 if (selected != available) apk = null
                 available = selected
-                if (selected == null) message = "当前渠道暂无更新"
-                else if (!manual && automatic) prompt = selected.version
+                upToDate = selected == null
+                if (!manual && automatic) prompt = selected?.version
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = if (e is IllegalStateException) "检查失败，${e.message}" else "检查失败，请稍后重试"
+                failure = AppI18n.current to if (e is IllegalStateException) AppI18n.pick(
+                    "Update check failed. ${e.message}", "检查失败，${e.message}",
+                    "檢查失敗，${e.message}", "確認に失敗しました。${e.message}",
+                ) else AppI18n.pick(
+                    "Could not check for updates. Try again later.", "检查失败，请稍后重试",
+                    "檢查失敗，請稍後再試", "確認に失敗しました。後でもう一度お試しください",
+                )
             } finally {
                 checking = false
             }
@@ -98,18 +108,21 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         val release = available ?: return
         if (busy) return
         progress = 0
-        message = ""
+        failure = null
+        upToDate = false
         viewModelScope.launch {
             try {
                 apk = UpdateInstaller.download(getApplication(), release) {
                     withContext(Dispatchers.Main) { progress = it }
                 }
-                message = "安装包已校验"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = if (e is IllegalStateException || e is IllegalArgumentException) e.message.orEmpty()
-                    else "下载失败，请检查网络或可用空间后重试"
+                failure = AppI18n.current to if (e is IllegalStateException || e is IllegalArgumentException) e.message.orEmpty()
+                    else AppI18n.pick(
+                        "Download failed. Check your network and free space, then try again.", "下载失败，请检查网络或可用空间后重试",
+                        "下載失敗，請檢查網路或可用空間後再試", "ダウンロードに失敗しました。通信と空き容量を確認して再試行してください",
+                    )
             } finally {
                 progress = null
             }
@@ -124,7 +137,10 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
             UpdateInstaller.install(context, file, release)
         } catch (e: Exception) {
             if (!file.isFile) apk = null
-            message = if (e is IllegalStateException) e.message.orEmpty() else "无法打开系统安装程序，请重试"
+            failure = AppI18n.current to if (e is IllegalStateException) e.message.orEmpty() else AppI18n.pick(
+                "Cannot open the system installer. Try again.", "无法打开系统安装程序，请重试",
+                "無法開啟系統安裝程式，請再試一次", "システムのインストーラを開けません。もう一度お試しください",
+            )
         }
     }
 }

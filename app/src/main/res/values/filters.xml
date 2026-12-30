@@ -1,0 +1,12 @@
+<resources>
+    <string name="filter_ui_requests">Filter requests</string>
+    <string name="filter_ui_more">More filters</string>
+    <string name="filter_ui_common">Common</string>
+    <string name="filter_ui_structured">Structured data</string>
+    <string name="filter_ui_other">Other</string>
+    <string name="filter_ui_back">Back to filters</string>
+    <string name="filter_ui_results">Show results (%1$d)</string>
+    <string name="filter_ui_unknown_tls">Unrecognized TLS</string>
+    <string name="filter_ui_http3_absent">No HTTP/3 records in this session</string>
+    <string name="filter_ui_http3_import">Imported records only. Live capture is unavailable.</string>
+</resources>

@@ -1,6 +1,7 @@
 package dev.utap
 
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.util.Rational
@@ -43,6 +44,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +65,10 @@ class MainActivity : ComponentActivity() {
     private val vm by viewModels<CaptureViewModel>()
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private var inPipMode by mutableStateOf(false)
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
+    }
 
     private fun canEnterPip() = packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
@@ -100,6 +107,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLocaleManager.syncProcessLocale(this)
+        vm.refreshAppLanguage()
         inPipMode = isInPictureInPictureMode
         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -139,23 +148,24 @@ class MainActivity : ComponentActivity() {
 private fun CapturePipOverlay(state: UiState) {
     val colors = MaterialTheme.colorScheme
     val packets = state.packets
-    val label = state.config.targetLabel.ifBlank { state.config.targetPackage.ifBlank { "全部应用" } }
+    val label = state.config.targetLabel.ifBlank { state.config.targetPackage.ifBlank { stringResource(R.string.common_all_apps) } }
     Surface(Modifier.fillMaxSize(), color = colors.surface) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 val running = state.status == CaptureState.RUNNING
+                val statusDesc = stringResource(if (running) R.string.pip_capturing else R.string.pip_idle)
                 Box(Modifier.size(7.dp).background(if (running) LocalUTapColors.current.success else colors.outline, CircleShape)
-                    .semantics { contentDescription = if (running) "抓包中" else "未在抓包" })
+                    .semantics { contentDescription = statusDesc })
                 Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${packets.size} 条", style = MaterialTheme.typography.labelSmall)
+                Text(pluralStringResource(R.plurals.common_items_count, packets.size, packets.size), style = MaterialTheme.typography.labelSmall)
             }
-            if (packets.isEmpty()) Text("等待捕获流量…", style = MaterialTheme.typography.bodySmall)
+            if (packets.isEmpty()) Text(stringResource(R.string.pip_waiting), style = MaterialTheme.typography.bodySmall)
             packets.take(5).forEach { packet ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Tag(packet.status?.toString() ?: "—", statusColor(packet.status))
                     Text(packet.method, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                    Text(packet.host + packet.path, style = MaterialTheme.typography.labelSmall,
+                    Text(displayHost(packet.host) + displayPath(packet.path), style = MaterialTheme.typography.labelSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -163,12 +173,12 @@ private fun CapturePipOverlay(state: UiState) {
     }
 }
 
-private data class Destination(val name: String, val filled: ImageVector, val outlined: ImageVector)
+private data class Destination(@get:androidx.annotation.StringRes val nameRes: Int, val filled: ImageVector, val outlined: ImageVector)
 private val destinations = listOf(
-    Destination("抓包", Icons.Filled.Radar, Icons.Outlined.Radar),
-    Destination("分析", Icons.Filled.Analytics, Icons.Outlined.Analytics),
-    Destination("工具", Icons.Filled.DataObject, Icons.Outlined.DataObject),
-    Destination("设置", Icons.Filled.Settings, Icons.Outlined.Settings),
+    Destination(R.string.nav_capture, Icons.Filled.Radar, Icons.Outlined.Radar),
+    Destination(R.string.nav_analytics, Icons.Filled.Analytics, Icons.Outlined.Analytics),
+    Destination(R.string.nav_tools, Icons.Filled.DataObject, Icons.Outlined.DataObject),
+    Destination(R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
 @Composable private fun BrandMark() {
@@ -179,7 +189,8 @@ private val destinations = listOf(
 }
 
 @Composable private fun CaptureTarget(config: CaptureConfig, locked: Boolean, showBrand: Boolean, onPick: () -> Unit) {
-    val label = if (config.targetPackage.isBlank()) "全部应用" else config.targetLabel.ifBlank { config.targetPackage }
+    val label = if (config.targetPackage.isBlank()) stringResource(R.string.common_all_apps) else config.targetLabel.ifBlank { config.targetPackage }
+    val description = stringResource(R.string.target_pill_desc, label)
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (showBrand) {
             Text("uTap", style = MaterialTheme.typography.titleMedium)
@@ -187,7 +198,7 @@ private val destinations = listOf(
         }
         Surface(
             onClick = onPick, enabled = !locked, shape = MaterialTheme.shapes.small,
-            modifier = Modifier.semantics { contentDescription = "抓包目标，$label" },
+            modifier = Modifier.semantics { contentDescription = description },
         ) {
             Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -201,27 +212,29 @@ private val destinations = listOf(
 
 @Composable private fun CaptureButton(status: CaptureState, onClick: () -> Unit) {
     val active = status == CaptureState.RUNNING || status == CaptureState.STARTING
+    val description = stringResource(if (active) R.string.action_stop_capture else R.string.fab_start)
     val colors = MaterialTheme.colorScheme
     Button(
         onClick = onClick, shape = MaterialTheme.shapes.medium,
         contentPadding = PaddingValues(horizontal = 12.dp),
         colors = if (active) ButtonDefaults.buttonColors(colors.errorContainer, colors.onErrorContainer)
             else ButtonDefaults.buttonColors(),
-        modifier = Modifier.semantics { contentDescription = if (active) "停止抓包" else "开始抓包" },
+        modifier = Modifier.semantics { contentDescription = description },
     ) {
         if (status == CaptureState.STARTING) CircularProgressIndicator(Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
         else Icon(if (active) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
         Spacer(Modifier.width(4.dp))
-        Text(if (active) "停止" else "开始", maxLines = 1)
+        Text(stringResource(if (active) R.string.capture_stop_short else R.string.capture_start_short), maxLines = 1)
     }
 }
 
-private enum class CaptureMenu(val title: String) {
-    MAIN("更多抓包操作"), FILES("会话与文件"), TOOLS("抓包工具"), EXPORT("导出当前列表")
+private enum class CaptureMenu(@get:androidx.annotation.StringRes val title: Int) {
+    MAIN(R.string.menu_more_capture_actions), FILES(R.string.menu_sessions_files),
+    TOOLS(R.string.menu_capture_tools), EXPORT(R.string.menu_export_current)
 }
 
 @Composable private fun SubmenuItem(menu: CaptureMenu, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
-    DropdownMenuItem(text = { Text(menu.title) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
+    DropdownMenuItem(text = { Text(stringResource(menu.title)) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
         trailingIcon = { Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp)) },
         enabled = enabled, onClick = onClick)
 }
@@ -267,7 +280,8 @@ private enum class CaptureMenu(val title: String) {
         val version = updates.prompt ?: return@LaunchedEffect
         if (targetLocked) return@LaunchedEffect
         if (page != 3 || settingsPage != SettingsPage.UPDATES) {
-            val result = snackbar.showSnackbar("发现新版本 v$version", "查看", duration = SnackbarDuration.Long)
+            val result = snackbar.showSnackbar(context.getString(R.string.update_new_version, version),
+                context.getString(R.string.action_view), duration = SnackbarDuration.Long)
             if (result == SnackbarResult.ActionPerformed) {
                 closeDetail()
                 settingsPage = SettingsPage.UPDATES
@@ -303,16 +317,16 @@ private enum class CaptureMenu(val title: String) {
             try {
                 val url = PacketActions.url(packet)
                 if (url.isBlank()) {
-                    onToast("未捕获完整 URL")
+                    onToast(context.getString(R.string.toast_no_full_url))
                     return@launch
                 }
                 val value = if (asCurl) withContext(Dispatchers.Default) { PacketActions.curl(packet) } else url
                 clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, value)))
-                onToast("已复制 $label")
+                onToast(context.getString(R.string.action_copied_label, label))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onToast("复制失败：${e.localizedMessage.orEmpty()}")
+                onToast(context.getString(R.string.action_copy_failed, e.localizedMessage.orEmpty()))
             }
         }
     }
@@ -324,14 +338,14 @@ private enum class CaptureMenu(val title: String) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onToast("${action}失败：${e.localizedMessage ?: "未知错误"}")
+                onToast(context.getString(R.string.action_failed_fmt, action, e.localizedMessage ?: context.getString(R.string.action_unknown_error)))
             }
         }
     }
 
     fun saveSession(name: String?) {
-        runLibraryAction("保存会话", { vm.saveCurrentSession(name, source).getOrThrow() }) {
-            onToast("已保存 ${it.packetCount} 条请求")
+        runLibraryAction(context.getString(R.string.label_save_session), { vm.saveCurrentSession(name, source).getOrThrow() }) {
+            onToast(context.getString(R.string.toast_saved_requests, it.packetCount))
         }
     }
 
@@ -340,32 +354,32 @@ private enum class CaptureMenu(val title: String) {
     }
 
     fun toggleFavorite(p: Packet) {
-        runLibraryAction("更新收藏", { vm.toggleFavorite(p) }) { added ->
-            onToast(if (added) "已收藏请求" else "已取消收藏")
+        runLibraryAction(context.getString(R.string.label_update_favorite), { vm.toggleFavorite(p) }) { added ->
+            onToast(context.getString(if (added) R.string.toast_favorited else R.string.toast_unfavorited))
         }
     }
 
     fun readDocument(uri: Uri): String = context.contentResolver.openInputStream(uri)
-        ?.bufferedReader()?.use { it.readText() } ?: error("无法读取文件")
+        ?.bufferedReader()?.use { it.readText() } ?: error(context.getString(R.string.err_cannot_read_file))
 
     val importSessionDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) runLibraryAction("导入会话", {
+        if (uri != null) runLibraryAction(context.getString(R.string.label_import_session), {
             val name = runCatching {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                     val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
                 }
-            }.getOrNull()?.takeIf(String::isNotBlank) ?: "导入会话"
+            }.getOrNull()?.takeIf(String::isNotBlank) ?: context.getString(R.string.label_import_session)
             vm.importPacketsFromText(readDocument(uri), name).getOrThrow()
         }) { meta ->
             showHistory = false
             closeDetail()
-            onToast("已导入 ${meta.packetCount} 条请求")
+            onToast(context.getString(R.string.toast_imported_requests, meta.packetCount))
         }
     }
     val importFavoritesDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) runLibraryAction("导入收藏", { vm.importFavoritesJson(readDocument(uri)).getOrThrow() }) { count ->
-            onToast("已导入 $count 条收藏")
+        if (uri != null) runLibraryAction(context.getString(R.string.label_import_favorites), { vm.importFavoritesJson(readDocument(uri)).getOrThrow() }) { count ->
+            onToast(context.getString(R.string.toast_imported_favorites, count))
         }
     }
     val importTypes = arrayOf("application/json", "application/octet-stream", "*/*")
@@ -373,15 +387,16 @@ private enum class CaptureMenu(val title: String) {
     val exportDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val export = vm.pendingExport
         vm.pendingExport = null
-        if (uri != null && export == null) onToast("导出内容已失效，请重试")
+        if (uri != null && export == null) onToast(context.getString(R.string.toast_export_expired))
         if (uri != null && export != null) scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    val stream = context.contentResolver.openOutputStream(uri) ?: error("无法写入文件")
+                    val stream = context.contentResolver.openOutputStream(uri) ?: error(context.getString(R.string.err_cannot_write_file))
                     stream.bufferedWriter().use { it.write(export.contents) }
                 }
             }
-            onToast(if (result.isSuccess) "${export.label} 已导出" else "导出失败：${result.exceptionOrNull()?.message}")
+            onToast(if (result.isSuccess) context.getString(R.string.toast_exported_label, export.label)
+                else context.getString(R.string.toast_export_failed, result.exceptionOrNull()?.message.orEmpty()))
         }
     }
 
@@ -389,11 +404,11 @@ private enum class CaptureMenu(val title: String) {
         val export = vm.pendingBinaryExport
         vm.pendingBinaryExport = null
         if (uri != null) {
-            if (export == null) onToast("导出内容已失效，请重试")
-            else runLibraryAction("保存文件", {
-                val stream = context.contentResolver.openOutputStream(uri) ?: error("无法写入文件")
+            if (export == null) onToast(context.getString(R.string.toast_export_expired))
+            else runLibraryAction(context.getString(R.string.label_save_file), {
+                val stream = context.contentResolver.openOutputStream(uri) ?: error(context.getString(R.string.err_cannot_write_file))
                 stream.use { it.write(export.bytes) }
-            }) { onToast("${export.label} 已保存") }
+            }) { onToast(context.getString(R.string.toast_saved_label, export.label)) }
         }
     }
     val saveBodyBytes: (String, String, ByteArray) -> Unit = { suggestedName, _, bytes ->
@@ -402,13 +417,13 @@ private enum class CaptureMenu(val title: String) {
             saveBinaryDoc.launch(suggestedName)
         } catch (e: android.content.ActivityNotFoundException) {
             vm.pendingBinaryExport = null
-            onToast("无法打开文件选择器")
+            onToast(context.getString(R.string.toast_cannot_open_picker))
         }
     }
 
     fun exportText(label: String, filename: String, producer: suspend () -> String) {
         if (preparingExport || vm.pendingExport != null) {
-            onToast("正在导出，请稍候")
+            onToast(context.getString(R.string.toast_export_in_progress))
             return
         }
         preparingExport = true
@@ -421,7 +436,7 @@ private enum class CaptureMenu(val title: String) {
                 throw e
             } catch (e: Exception) {
                 vm.pendingExport = null
-                onToast("准备导出失败：${e.message}")
+                onToast(context.getString(R.string.toast_prepare_export_failed, e.message.orEmpty()))
             } finally {
                 preparingExport = false
             }
@@ -457,22 +472,24 @@ private enum class CaptureMenu(val title: String) {
         onSelectRetention = vm::setHistoryRetention, onSaveCurrent = ::saveSession,
         onImportHar = { importSessionDoc.launch(importTypes) },
         onOpenSession = { session ->
-            runLibraryAction("打开会话", { vm.openHistorySession(session.id).getOrThrow() }) {
+            runLibraryAction(context.getString(R.string.label_open_session), { vm.openHistorySession(session.id).getOrThrow() }) {
                 closeDetail()
                 showHistory = false
-                onToast("已打开历史会话")
+                onToast(context.getString(R.string.toast_opened_history))
             }
         },
         onRenameSession = { session, name ->
-            runLibraryAction("重命名会话", { vm.renameHistorySession(session.id, name) }) { onToast("已更新会话名称") }
+            runLibraryAction(context.getString(R.string.label_rename_session), { vm.renameHistorySession(session.id, name) }) {
+                onToast(context.getString(R.string.toast_renamed_session))
+            }
         },
         onExportSessionHar = { session ->
-            exportText("会话 HAR", "utap-${session.id}.har") { vm.exportHistorySessionHar(session.id).getOrThrow() }
+            exportText(context.getString(R.string.label_session_har), "utap-${session.id}.har") { vm.exportHistorySessionHar(session.id).getOrThrow() }
         },
         onDeleteSession = { session ->
-            runLibraryAction("删除会话", { vm.deleteHistorySession(session.id) }) {
+            runLibraryAction(context.getString(R.string.label_delete_session), { vm.deleteHistorySession(session.id) }) {
                 if (session.id == state.activeHistorySession?.id) closeDetail()
-                onToast("已删除历史会话")
+                onToast(context.getString(R.string.toast_deleted_session))
             }
         },
         onClose = { showHistory = false },
@@ -486,13 +503,17 @@ private enum class CaptureMenu(val title: String) {
         },
         onReplay = { item -> showFavorites = false; replayPacket = item.packet },
         onEditMeta = { item, name, note ->
-            runLibraryAction("编辑收藏", { vm.updateFavoriteMeta(item.id, name, note) }) { onToast("已更新收藏") }
+            runLibraryAction(context.getString(R.string.label_edit_favorite), { vm.updateFavoriteMeta(item.id, name, note) }) {
+                onToast(context.getString(R.string.toast_updated_favorite))
+            }
         },
         onDelete = { item ->
-            runLibraryAction("删除收藏", { vm.deleteFavorite(item.id) }) { onToast("已删除收藏") }
+            runLibraryAction(context.getString(R.string.label_delete_favorite), { vm.deleteFavorite(item.id) }) {
+                onToast(context.getString(R.string.toast_deleted_favorite))
+            }
         },
         onExportJson = {
-            exportText("收藏夹 JSON", "utap-favorites-${System.currentTimeMillis()}.json") { vm.exportFavoritesJson() }
+            exportText(context.getString(R.string.label_favorites_json), "utap-favorites-${System.currentTimeMillis()}.json") { vm.exportFavoritesJson() }
         },
         onImportJson = { importFavoritesDoc.launch(importTypes) },
         onClose = { showFavorites = false },
@@ -514,16 +535,16 @@ private enum class CaptureMenu(val title: String) {
     if (showHighlightRules) HighlightRulesSheet(
         rules = state.highlightRules, autoMarkRead = state.autoMarkRead,
         onToggleAutoMarkRead = vm::setAutoMarkRead,
-        onSaveRules = { vm.saveHighlightRules(it); onToast("已保存高亮规则") },
+        onSaveRules = { vm.saveHighlightRules(it); onToast(context.getString(R.string.toast_saved_highlight_rules)) },
         onClose = { showHighlightRules = false },
     )
 
     if (appPicker && !targetLocked) AppPicker(state.config, vm::selectApp) { appPicker = false }
     if (showLibs) AlertDialog(
         onDismissRequest = { showLibs = false },
-        title = { Text("已挂载 TLS 库") },
+        title = { Text(stringResource(R.string.libs_dialog_title)) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { state.attachedLibs.forEach { Text(it) } } },
-        confirmButton = { TextButton(onClick = { showLibs = false }) { Text("关闭") } },
+        confirmButton = { TextButton(onClick = { showLibs = false }) { Text(stringResource(R.string.action_close)) } },
     )
     replayPacket?.let { ReplayDialog(packet = it) { replayPacket = null } }
     if (composeRequest) ReplayDialog(packet = null) { composeRequest = false }
@@ -547,7 +568,7 @@ private enum class CaptureMenu(val title: String) {
                             selected = page == i,
                             onClick = { if (page != i) closeDetail(); page = i },
                             icon = { Icon(if (page == i) item.filled else item.outlined, null, Modifier.requiredSize(22.dp)) },
-                            label = { Text(item.name, style = MaterialTheme.typography.labelMedium) },
+                            label = { Text(stringResource(item.nameRes), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }
@@ -565,11 +586,11 @@ private enum class CaptureMenu(val title: String) {
                     actions = {
                         if (page != 0) {
                             IconButton(onClick = { composeRequest = true }) {
-                                Icon(Icons.AutoMirrored.Outlined.Send, "新建 OkHttp 请求", Modifier.requiredSize(22.dp))
+                                Icon(Icons.AutoMirrored.Outlined.Send, stringResource(R.string.menu_new_okhttp), Modifier.requiredSize(22.dp))
                             }
                             IconButton(onClick = { showWebInspector = true }) {
                                 BadgedBox(badge = { if (state.webInspectorRunning) Badge(containerColor = LocalUTapColors.current.success) }) {
-                                    Icon(Icons.Outlined.Computer, "电脑大屏协同", Modifier.requiredSize(22.dp))
+                                    Icon(Icons.Outlined.Computer, stringResource(R.string.menu_web_inspector), Modifier.requiredSize(22.dp))
                                 }
                             }
                         } else {
@@ -579,7 +600,7 @@ private enum class CaptureMenu(val title: String) {
                                 val dismiss = { menu = null }
                                 IconButton(onClick = { menu = CaptureMenu.MAIN }) {
                                     BadgedBox(badge = { if (state.webInspectorRunning) Badge(containerColor = LocalUTapColors.current.success) }) {
-                                        Icon(Icons.Outlined.MoreVert, CaptureMenu.MAIN.title)
+                                        Icon(Icons.Outlined.MoreVert, stringResource(CaptureMenu.MAIN.title))
                                     }
                                 }
                                 DropdownMenu(
@@ -589,8 +610,8 @@ private enum class CaptureMenu(val title: String) {
                                     val current = menu ?: return@DropdownMenu
                                     if (current != CaptureMenu.MAIN) {
                                         DropdownMenuItem(
-                                            text = { Text(current.title, style = MaterialTheme.typography.titleMedium) },
-                                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回上级菜单") },
+                                            text = { Text(stringResource(current.title), style = MaterialTheme.typography.titleMedium) },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.menu_back)) },
                                             onClick = { menu = if (current == CaptureMenu.EXPORT) CaptureMenu.FILES else CaptureMenu.MAIN },
                                         )
                                         HorizontalDivider()
@@ -598,17 +619,17 @@ private enum class CaptureMenu(val title: String) {
                                     val canExport = filtered.isNotEmpty() && !preparingExport
                                     when (current) {
                                         CaptureMenu.MAIN -> {
-                                            ActionMenuItem(if (frozen == null) "暂停实时显示" else "恢复实时显示",
+                                            ActionMenuItem(stringResource(if (frozen == null) R.string.menu_pause_live else R.string.menu_resume_live),
                                                 if (frozen == null) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                                                 dismiss, !inHistory && running && (source.isNotEmpty() || frozen != null), onClick = togglePause)
-                                            ActionMenuItem(if (multiSelect) "退出多选" else "多选记录",
+                                            ActionMenuItem(stringResource(if (multiSelect) R.string.menu_exit_multi else R.string.menu_multi_select),
                                                 Icons.Outlined.Checklist, dismiss, filtered.isNotEmpty() || multiSelect) { multiSelect = !multiSelect }
                                             HorizontalDivider()
                                             SubmenuItem(CaptureMenu.FILES, Icons.Outlined.Folder) { menu = CaptureMenu.FILES }
                                             SubmenuItem(CaptureMenu.TOOLS, Icons.Outlined.Build) { menu = CaptureMenu.TOOLS }
                                             HorizontalDivider()
                                             DropdownMenuItem(
-                                                text = { Text("清空实时记录") },
+                                                text = { Text(stringResource(R.string.menu_clear_live)) },
                                                 leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(20.dp)) },
                                                 colors = MenuDefaults.itemColors(textColor = colors.error, leadingIconColor = colors.error),
                                                 enabled = !inHistory && source.isNotEmpty(),
@@ -616,34 +637,35 @@ private enum class CaptureMenu(val title: String) {
                                             )
                                         }
                                         CaptureMenu.FILES -> {
-                                            ActionMenuItem("历史会话", Icons.Outlined.History, dismiss) { showHistory = true }
-                                            ActionMenuItem("收藏夹", Icons.Outlined.StarOutline, dismiss) { showFavorites = true }
-                                            ActionMenuItem("保存当前会话", Icons.Outlined.Save, dismiss, source.isNotEmpty()) { saveSession(null) }
+                                            ActionMenuItem(stringResource(R.string.menu_history), Icons.Outlined.History, dismiss) { showHistory = true }
+                                            ActionMenuItem(stringResource(R.string.favorites_title), Icons.Outlined.StarOutline, dismiss) { showFavorites = true }
+                                            ActionMenuItem(stringResource(R.string.menu_save_session), Icons.Outlined.Save, dismiss, source.isNotEmpty()) { saveSession(null) }
                                             HorizontalDivider()
-                                            ActionMenuItem("导入 HAR / JSON", Icons.Outlined.FileOpen, dismiss) { importSessionDoc.launch(importTypes) }
+                                            ActionMenuItem(stringResource(R.string.menu_import_har_json), Icons.Outlined.FileOpen, dismiss) { importSessionDoc.launch(importTypes) }
                                             SubmenuItem(CaptureMenu.EXPORT, Icons.Outlined.FileDownload, canExport) { menu = CaptureMenu.EXPORT }
                                         }
                                         CaptureMenu.EXPORT -> {
-                                            ActionMenuItem("导出 HAR 1.2", Icons.Outlined.FileDownload, dismiss, canExport) { export(filtered, ExportFormat.HAR) }
-                                            ActionMenuItem("导出 JSON", Icons.Outlined.FileDownload, dismiss, canExport) { export(filtered, ExportFormat.JSON) }
+                                            ActionMenuItem(stringResource(R.string.menu_export_har), Icons.Outlined.FileDownload, dismiss, canExport) { export(filtered, ExportFormat.HAR) }
+                                            ActionMenuItem(stringResource(R.string.menu_export_json), Icons.Outlined.FileDownload, dismiss, canExport) { export(filtered, ExportFormat.JSON) }
                                         }
                                         CaptureMenu.TOOLS -> {
-                                            if (onEnterPip != null) ActionMenuItem("悬浮小窗", Icons.Outlined.PictureInPictureAlt, dismiss, onClick = onEnterPip)
-                                            ActionMenuItem(if (state.webInspectorRunning) "电脑协同 · 运行中" else "电脑协同",
+                                            if (onEnterPip != null) ActionMenuItem(stringResource(R.string.menu_pip), Icons.Outlined.PictureInPictureAlt, dismiss, onClick = onEnterPip)
+                                            ActionMenuItem(stringResource(if (state.webInspectorRunning) R.string.menu_web_inspector_running else R.string.menu_web_inspector),
                                                 Icons.Outlined.Computer, dismiss) { showWebInspector = true }
                                             if (running || state.attachedLibs.isNotEmpty()) HorizontalDivider()
                                             if (running && target.isNotBlank()) {
-                                                ActionMenuItem("冷重启目标应用", Icons.Outlined.RestartAlt, dismiss) {
+                                                ActionMenuItem(stringResource(R.string.menu_relaunch_target), Icons.Outlined.RestartAlt, dismiss) {
                                                     vm.relaunchTarget { result ->
-                                                        onToast(if (result.isSuccess) "已冷重启目标应用" else "重启失败：${result.exceptionOrNull()?.message}")
+                                                        onToast(if (result.isSuccess) context.getString(R.string.toast_relaunched_target)
+                                                            else context.getString(R.string.toast_relaunch_failed, result.exceptionOrNull()?.message.orEmpty()))
                                                     }
                                                 }
                                             }
                                             if (running && target.isBlank()) {
-                                                ActionMenuItem("发送自检请求", Icons.Outlined.NetworkCheck, dismiss) { vm.testRequest() }
+                                                ActionMenuItem(stringResource(R.string.menu_self_test), Icons.Outlined.NetworkCheck, dismiss) { vm.testRequest() }
                                             }
                                             if (state.attachedLibs.isNotEmpty()) {
-                                                ActionMenuItem("已挂载的 TLS 库", Icons.Outlined.Layers, dismiss) { showLibs = true }
+                                                ActionMenuItem(stringResource(R.string.menu_attached_libs), Icons.Outlined.Layers, dismiss) { showLibs = true }
                                             }
                                         }
                                     }
@@ -662,7 +684,7 @@ private enum class CaptureMenu(val title: String) {
                                 selected = page == i,
                                 onClick = { if (page != i) closeDetail(); page = i },
                                 icon = { Icon(if (page == i) item.filled else item.outlined, null, Modifier.requiredSize(22.dp)) },
-                                label = { Text(item.name, style = MaterialTheme.typography.labelMedium) },
+                                label = { Text(stringResource(item.nameRes), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.padding(vertical = 4.dp),
                             )
                         }
@@ -693,17 +715,17 @@ private enum class CaptureMenu(val title: String) {
                                         autoMarkRead = state.autoMarkRead, readPacketIds = state.readPacketIds,
                                         onSetManualHighlight = vm::setManualHighlight,
                                         onDeletePackets = { ids ->
-                                            runLibraryAction("删除请求", { vm.deletePackets(ids) }) {
+                                            runLibraryAction(context.getString(R.string.label_delete_requests), { vm.deletePackets(ids) }) {
                                                 frozen = frozen?.filterNot { it.id in ids }
                                                 if (selected?.let(ids::contains) == true) closeDetail()
-                                                onToast("已删除所选请求")
+                                                onToast(context.getString(R.string.toast_deleted_selected))
                                             }
                                         },
                                         onBlockDomain = { host ->
                                             vm.addBlockDomain(host).onSuccess { domain ->
                                                 showBlockRules = true
-                                                onToast("已添加拦截域名：$domain")
-                                            }.onFailure { onToast(it.message ?: "无效域名") }
+                                                onToast(context.getString(R.string.toast_added_block_domain, domain))
+                                            }.onFailure { onToast(it.message ?: context.getString(R.string.toast_invalid_domain)) }
                                         },
                                         onComparePackets = { left, right -> diffPair = left to right },
                                         onExportPackets = ::export, multiSelectMode = multiSelect, onMultiSelect = { multiSelect = it },
@@ -764,23 +786,23 @@ private enum class CaptureMenu(val title: String) {
     if (confirmClear && !inHistory) AlertDialog(
         onDismissRequest = { confirmClear = false },
         icon = { Icon(Icons.Outlined.DeleteOutline, null) },
-        title = { Text("清空当前记录？") },
-        text = { Text("需要保留的数据可先导出 HAR 或 JSON。清空后，正在运行的抓包会继续收集新记录。") },
-        confirmButton = { TextButton(onClick = { vm.clear(); frozen = null; closeDetail(); confirmClear = false }) { Text("清空记录") } },
-        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+        title = { Text(stringResource(R.string.clear_dialog_title)) },
+        text = { Text(stringResource(R.string.clear_dialog_body)) },
+        confirmButton = { TextButton(onClick = { vm.clear(); frozen = null; closeDetail(); confirmClear = false }) { Text(stringResource(R.string.clear_dialog_confirm)) } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.action_cancel)) } },
     )
     if (state.message.isNotEmpty()) AlertDialog(
         onDismissRequest = vm::dismissMessage,
-        title = { Text("抓包引擎提示") },
+        title = { Text(stringResource(R.string.engine_notice_title)) },
         text = { Text(state.message.take(1800), style = MaterialTheme.typography.bodySmall) },
-        confirmButton = { TextButton(onClick = vm::dismissMessage) { Text("关闭") } },
+        confirmButton = { TextButton(onClick = vm::dismissMessage) { Text(stringResource(R.string.action_close)) } },
         dismissButton = {
             TextButton(onClick = {
                 vm.dismissMessage()
                 closeDetail()
                 settingsPage = if (state.status == CaptureState.ERROR) SettingsPage.ADVANCED else SettingsPage.HOME
                 page = 3
-            }) { Text("检查设置") }
+            }) { Text(stringResource(R.string.engine_notice_check_settings)) }
         },
     )
 }

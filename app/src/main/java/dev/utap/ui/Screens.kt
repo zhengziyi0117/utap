@@ -24,12 +24,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import dev.utap.R
 import dev.utap.data.*
 
 enum class ExportFormat { HAR, JSON }
@@ -116,7 +120,7 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
     }
     val margin = if (wide) 20.dp else 16.dp
     val colors = MaterialTheme.colorScheme
-    val activeFilters = remember(criteria) { criteria.activeFilters() }
+    val activeFilters = remember(criteria, LocalConfiguration.current) { criteria.activeFilters() }
     if (advanced) AdvancedFilters(criteria, source, activeHistorySession != null, onCriteria) { advanced = false }
     val requestRow: @Composable (Packet) -> Unit = { packet ->
         PacketRow(packet, wide, selected == packet.id,
@@ -148,15 +152,15 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Outlined.History, null, Modifier.size(18.dp))
-                                Text("历史会话 · ${activeHistorySession.name}", Modifier.weight(1f),
+                                Text(stringResource(R.string.capture_history_banner, activeHistorySession.name), Modifier.weight(1f),
                                     style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                TextButton(onClick = onExitHistory) { Text("返回实时") }
+                                TextButton(onClick = onExitHistory) { Text(stringResource(R.string.capture_back_to_live)) }
                             }
                         }
                     }
                     CaptureSearch(criteria, onCriteria, onAdvanced = { advanced = true })
                     if (criteria.useRegex && criteria.query.isNotBlank() && criteria.regexError.isNotBlank()) {
-                        Text("正则无效：${criteria.regexError}", color = colors.error, style = MaterialTheme.typography.labelSmall,
+                        Text(stringResource(R.string.common_invalid_regex_detail, criteria.regexError), color = colors.error, style = MaterialTheme.typography.labelSmall,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     if (activeFilters.isNotEmpty()) {
@@ -164,18 +168,23 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             activeFilters.forEach { (rawLabel, cleared) ->
                                 val label = if (criteria.app.isNotBlank() && cleared.app.isBlank()) {
-                                    remember(source, criteria.app) {
-                                        source.firstOrNull { it.packageName == criteria.app }?.app?.takeIf { it.isNotBlank() } ?: rawLabel
+                                    val packet = remember(source, criteria.app) {
+                                        source.firstOrNull { it.packageName.ifBlank { it.app } == criteria.app }
+                                    }
+                                    when {
+                                        AppI18n.isUnknownApp(rawLabel) -> AppI18n.unknownApp()
+                                        packet == null || AppI18n.isUnknownApp(packet.app) -> rawLabel
+                                        else -> displayAppName(packet)
                                     }
                                 } else rawLabel
                                 InputChip(
                                     selected = true, onClick = { onCriteria(cleared) }, modifier = Modifier.widthIn(max = 200.dp),
                                     label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    trailingIcon = { Icon(Icons.Outlined.Close, "移除筛选", Modifier.size(16.dp)) },
+                                    trailingIcon = { Icon(Icons.Outlined.Close, stringResource(R.string.list_ui_remove_filter), Modifier.size(16.dp)) },
                                 )
                             }
                             if (activeFilters.size > 1) TextButton(onClick = { onCriteria(RequestFilter(query = criteria.query)) }) {
-                                Text("重置筛选")
+                                Text(stringResource(R.string.list_ui_reset_filters))
                             }
                         }
                     }
@@ -183,10 +192,10 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                         Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(14.dp)) {
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelLarge)
+                                Text(stringResource(R.string.capture_selected_count, selectedIds.size), style = MaterialTheme.typography.labelLarge)
                                 val allSelected = visibleIds.isNotEmpty() && selectedIds == visibleIds
                                 TextButton(onClick = { selectedIds = if (allSelected) emptySet() else visibleIds }) {
-                                    Text(if (allSelected) "清除选择" else "全选")
+                                    Text(stringResource(if (allSelected) R.string.action_clear_selection else R.string.action_select_all))
                                 }
                                 if (onComparePackets != null && selectedIds.size == 2) {
                                     FilledTonalButton(onClick = {
@@ -195,16 +204,16 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                                             onComparePackets(pair[0], pair[1])
                                             finishSelection()
                                         }
-                                    }) { Text("对比") }
+                                    }) { Text(stringResource(R.string.action_compare)) }
                                 }
                                 IconButton(enabled = selectedIds.isNotEmpty() && !preparingExport, onClick = {
                                     onExportPackets(filtered.filter { it.id in selectedIds }, ExportFormat.HAR)
-                                }) { Icon(Icons.Outlined.FileDownload, "导出所选 HAR") }
+                                }) { Icon(Icons.Outlined.FileDownload, stringResource(R.string.capture_export_selected_har)) }
                                 IconButton(enabled = selectedIds.isNotEmpty(), onClick = {
                                     onDeletePackets(selectedIds)
                                     finishSelection()
-                                }) { Icon(Icons.Outlined.DeleteOutline, "删除所选请求") }
-                                TextButton(onClick = ::finishSelection) { Text("完成") }
+                                }) { Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.capture_delete_selected)) }
+                                TextButton(onClick = ::finishSelection) { Text(stringResource(R.string.action_done)) }
                             }
                         }
                     } else {
@@ -222,16 +231,16 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
         if (filtered.isEmpty()) item {
             EmptyState(
                 Icons.AutoMirrored.Outlined.ManageSearch,
-                if (source.isEmpty()) "暂无抓包记录" else "暂无匹配记录",
-                when {
-                    source.isNotEmpty() -> "试试其他关键词，或重置筛选"
-                    activeHistorySession != null -> "此历史会话没有请求"
-                    paused -> "恢复实时显示以查看新记录"
-                    status == CaptureState.STARTING -> "正在挂载抓包引擎…"
-                    status == CaptureState.RUNNING -> "操作目标应用以产生请求"
-                    status == CaptureState.ERROR -> "请在设置 › 高级设置中检查引擎日志"
-                    else -> "选择目标应用，点右上角「开始」"
-                },
+                stringResource(if (source.isEmpty()) R.string.capture_empty_title else R.string.capture_empty_filtered_title),
+                stringResource(when {
+                    source.isNotEmpty() -> R.string.capture_empty_filtered_desc
+                    activeHistorySession != null -> R.string.capture_empty_history_desc
+                    paused -> R.string.capture_empty_paused_desc
+                    status == CaptureState.STARTING -> R.string.list_ui_starting
+                    status == CaptureState.RUNNING -> R.string.capture_empty_active_desc
+                    status == CaptureState.ERROR -> R.string.list_ui_check_engine
+                    else -> R.string.list_ui_start_hint
+                }),
             )
         }
         if (groupByDomain) {
@@ -248,7 +257,7 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                     if (preview) item(key = "only:${group.domain}") {
                         Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow).padding(start = margin + 16.dp)) {
                             TextButton(onClick = { onDomain(group.domain, false) }) {
-                                Text("只看此域名")
+                                Text(stringResource(R.string.packet_only_domain))
                                 Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp))
                             }
                         }
@@ -269,33 +278,36 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box {
-            Row(Modifier.clickable(role = Role.Button, onClickLabel = "切换列表视图") { viewMenu = true }
+            Row(Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.list_ui_switch_view)) { viewMenu = true }
                 .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (grouped) "按域名" else "全部请求", style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(if (grouped) R.string.capture_seg_domains else R.string.capture_seg_all),
+                    style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
             }
             DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
-                ActionMenuItem("全部请求", Icons.AutoMirrored.Outlined.List, { viewMenu = false }) { onGroup(false) }
-                ActionMenuItem("按域名", Icons.Outlined.Language, { viewMenu = false }) { onGroup(true) }
+                ActionMenuItem(stringResource(R.string.capture_seg_all), Icons.AutoMirrored.Outlined.List, { viewMenu = false }) { onGroup(false) }
+                ActionMenuItem(stringResource(R.string.capture_seg_domains), Icons.Outlined.Language, { viewMenu = false }) { onGroup(true) }
             }
         }
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             when {
                 paused -> TextButton(onClick = onResume, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp))
-                    Text("恢复显示", maxLines = 1)
+                    Text(stringResource(R.string.list_ui_resume), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 status == CaptureState.RUNNING -> {
                     Box(Modifier.size(7.dp).background(LocalUTapColors.current.success, CircleShape))
-                    SmallLabel("抓包中 · %02d:%02d".format(elapsed / 60, elapsed % 60), maxLines = 1)
+                    SmallLabel(stringResource(R.string.pip_capturing) + " · %02d:%02d".format(elapsed / 60, elapsed % 60), maxLines = 1)
                 }
-                status == CaptureState.STARTING -> SmallLabel("挂载中")
-                status == CaptureState.ERROR -> Text("引擎异常", style = MaterialTheme.typography.labelMedium, color = colors.error)
-                !inHistory && total > 0 -> SmallLabel("已停止")
+                status == CaptureState.STARTING -> SmallLabel(stringResource(R.string.fab_attaching), maxLines = 1)
+                status == CaptureState.ERROR -> Text(stringResource(R.string.settings_ui_engine_error),
+                    style = MaterialTheme.typography.labelMedium, color = colors.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                !inHistory && total > 0 -> SmallLabel(stringResource(R.string.list_ui_stopped), maxLines = 1)
             }
         }
         if (preparingExport) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-        SmallLabel(if (filtered) "$count / $total 条" else "$total 条", maxLines = 1)
+        SmallLabel(if (filtered) stringResource(R.string.list_ui_filtered_count, count, total)
+            else pluralStringResource(R.plurals.common_items_count, total, total), maxLines = 1)
     }
 }
 
@@ -303,22 +315,24 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
     group: CaptureDomainGroup, expanded: Boolean, margin: Dp, modifier: Modifier, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val clickLabel = stringResource(if (expanded) R.string.capture_collapse_domain else R.string.capture_expand_domain)
+    val stateDesc = stringResource(if (expanded) R.string.action_expanded else R.string.action_collapsed)
     Row(
         modifier.fillMaxWidth().background(if (expanded) colors.surfaceContainerLow else colors.surface)
-            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起域名" else "展开域名", onClick = onClick)
-            .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .clickable(role = Role.Button, onClickLabel = clickLabel, onClick = onClick)
+            .semantics { stateDescription = stateDesc }
             .padding(horizontal = margin, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Icon(if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight, null,
             Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(group.domain.ifBlank { "未知目标" }, style = MaterialTheme.typography.titleMedium,
+            Text(displayHost(group.domain), style = MaterialTheme.typography.titleMedium,
                 color = if (expanded) colors.primary else colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             SmallLabel(formatBytes(group.bytes), maxLines = 1)
         }
-        if (group.hasIssues) Icon(Icons.Outlined.WarningAmber, "含异常请求", Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
-        SmallLabel("${group.rows.size} 条")
+        if (group.hasIssues) Icon(Icons.Outlined.WarningAmber, stringResource(R.string.capture_domain_has_issues), Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
+        SmallLabel(pluralStringResource(R.plurals.common_items_count, group.rows.size, group.rows.size), maxLines = 1)
     }
     HorizontalDivider(Modifier.padding(horizontal = margin), color = colors.outlineVariant.copy(alpha = .5f), thickness = .5.dp)
 }
@@ -338,7 +352,8 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
 
 @Composable private fun CaptureSearch(criteria: RequestFilter, onCriteria: (RequestFilter) -> Unit, onAdvanced: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val placeholder = if (criteria.area == SearchArea.URL) "搜索域名、路径或应用" else "搜索${criteria.area.label}"
+    val placeholder = if (criteria.area == SearchArea.URL) stringResource(R.string.capture_search_default)
+        else stringResource(R.string.capture_search_area, stringResource(criteria.area.labelRes()))
     Surface(color = colors.surfaceContainerHigh, shape = MaterialTheme.shapes.medium) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(start = 14.dp, end = 2.dp),
@@ -363,13 +378,13 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
                 },
             )
             if (criteria.query.isNotEmpty()) IconButton(onClick = { onCriteria(criteria.copy(query = "")) }, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.Outlined.Close, "清除搜索", Modifier.requiredSize(18.dp))
+                Icon(Icons.Outlined.Close, stringResource(R.string.action_clear_search), Modifier.requiredSize(18.dp))
             }
             VerticalDivider(Modifier.height(20.dp), color = colors.outline)
             TextButton(onClick = onAdvanced, contentPadding = PaddingValues(horizontal = 12.dp)) {
                 Icon(Icons.Outlined.Tune, null, Modifier.size(20.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("筛选")
+                Text(stringResource(R.string.list_ui_filter), maxLines = 1)
             }
         }
     }

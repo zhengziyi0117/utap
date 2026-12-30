@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_ui_filter">筛选</string>
+    <string name="list_ui_remove_filter">移除筛选</string>
+    <string name="list_ui_reset_filters">重置筛选</string>
+    <string name="list_ui_filtered_count">%1$d / %2$d 条</string>
+    <string name="list_ui_switch_view">切换列表视图</string>
+    <string name="list_ui_resume">恢复显示</string>
+    <string name="list_ui_stopped">已停止</string>
+    <string name="list_ui_starting">正在挂载抓包引擎…</string>
+    <string name="list_ui_start_hint">选择目标应用，点右上角「开始」</string>
+    <string name="list_ui_check_engine">请在设置 › 高级设置中检查引擎日志</string>
+    <string name="list_ui_decode_note">解码提示</string>
+</resources>

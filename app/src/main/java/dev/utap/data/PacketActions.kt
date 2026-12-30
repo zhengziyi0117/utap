@@ -7,7 +7,7 @@ object PacketActions {
             ?.substring(":scheme:".length)?.trim()?.lowercase().orEmpty().ifBlank { if (p.protocol.equals("HTTP", true)) "http" else "https" }
         return when {
             p.path.startsWith("http://", true) || p.path.startsWith("https://", true) -> p.path
-            p.host.isBlank() || p.host == "未知目标" -> ""
+            AppI18n.isUnknownHost(p.host) -> ""
             else -> "$scheme://${p.host}/${p.path.removePrefix("/")}"
         }
     }

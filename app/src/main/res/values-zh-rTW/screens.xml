@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_ui_filter">篩選</string>
+    <string name="list_ui_remove_filter">移除篩選</string>
+    <string name="list_ui_reset_filters">重設篩選</string>
+    <string name="list_ui_filtered_count">%1$d / %2$d 筆</string>
+    <string name="list_ui_switch_view">切換清單檢視</string>
+    <string name="list_ui_resume">恢復顯示</string>
+    <string name="list_ui_stopped">已停止</string>
+    <string name="list_ui_starting">正在掛載擷取引擎…</string>
+    <string name="list_ui_start_hint">選擇目標應用程式，點選右上角的「開始」</string>
+    <string name="list_ui_check_engine">請在設定 › 進階設定中查看引擎日誌</string>
+    <string name="list_ui_decode_note">解碼提示</string>
+</resources>

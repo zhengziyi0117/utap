@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_ui_filter">絞り込み</string>
+    <string name="list_ui_remove_filter">絞り込みを解除</string>
+    <string name="list_ui_reset_filters">絞り込みをリセット</string>
+    <string name="list_ui_filtered_count">%1$d / %2$d 件</string>
+    <string name="list_ui_switch_view">一覧の表示を切り替え</string>
+    <string name="list_ui_resume">表示再開</string>
+    <string name="list_ui_stopped">停止中</string>
+    <string name="list_ui_starting">キャプチャエンジンを起動中…</string>
+    <string name="list_ui_start_hint">対象のアプリを選び、右上の「開始」をタップしてください</string>
+    <string name="list_ui_check_engine">設定 › 詳細設定でエンジンログを確認してください</string>
+    <string name="list_ui_decode_note">デコードに関する注意</string>
+</resources>

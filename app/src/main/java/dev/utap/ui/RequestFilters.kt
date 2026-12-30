@@ -3,6 +3,7 @@
 package dev.utap.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,6 +25,8 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -31,6 +34,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.utap.R
 import dev.utap.data.*
 
 val RequestFilterSaver = listSaver<RequestFilter, Any>(
@@ -63,30 +67,39 @@ val RequestFilterSaver = listSaver<RequestFilter, Any>(
     },
 )
 
-private enum class FilterPage(val title: String) {
-    ROOT("筛选请求"), DOMAIN("域名"), PROTOCOL("协议"), KIND("内容类型"), STATUS("状态码"), MORE("更多条件"),
+private enum class FilterPage(@get:StringRes val title: Int) {
+    ROOT(R.string.filter_ui_requests), DOMAIN(R.string.capture_filter_domain), PROTOCOL(R.string.filter_protocol),
+    KIND(R.string.filter_kind), STATUS(R.string.filter_status), MORE(R.string.filter_ui_more),
 }
 
 private val protocolLabels = linkedMapOf(
-    "" to "不限", "HTTP/1" to "HTTP/1.x", "HTTP/2" to "HTTP/2", "HTTP/3" to "HTTP/3 (QUIC)",
-    "WSS" to "WebSocket (WSS)", "TLS" to "未识别 TLS",
+    "" to "", "HTTP/1" to "HTTP/1.x", "HTTP/2" to "HTTP/2", "HTTP/3" to "HTTP/3 (QUIC)",
+    "WSS" to "WebSocket (WSS)", "TLS" to "TLS",
 )
 private val kindGroups = linkedMapOf(
-    "常用" to listOf(BodyKind.JSON, BodyKind.HTML, BodyKind.IMAGE, BodyKind.FORM),
-    "结构化数据" to listOf(BodyKind.XML, BodyKind.NDJSON, BodyKind.PROTOBUF, BodyKind.GRPC),
-    "其他" to listOf(BodyKind.TEXT, BodyKind.BINARY, BodyKind.SSE, BodyKind.MULTIPART),
+    R.string.filter_ui_common to listOf(BodyKind.JSON, BodyKind.HTML, BodyKind.IMAGE, BodyKind.FORM),
+    R.string.filter_ui_structured to listOf(BodyKind.XML, BodyKind.NDJSON, BodyKind.PROTOBUF, BodyKind.GRPC),
+    R.string.filter_ui_other to listOf(BodyKind.TEXT, BodyKind.BINARY, BodyKind.SSE, BodyKind.MULTIPART),
 )
 
 private fun RequestFilter.clearDomains() = copy(domains = emptySet(), excluded = emptySet(), subdomains = false)
 
+private fun hostLabel(host: String) = if (AppI18n.isUnknownHost(host)) AppI18n.unknownHost() else host
+
 private fun RequestFilter.domainSummary() = when {
     domains.isEmpty() && excluded.isEmpty() -> ""
-    domains.size == 1 && excluded.isEmpty() -> domains.first()
-    domains.isEmpty() && excluded.size == 1 -> "排除 ${excluded.first()}"
-    else -> "已选 ${domains.size} · 排除 ${excluded.size}"
+    domains.size == 1 && excluded.isEmpty() -> hostLabel(domains.first())
+    domains.isEmpty() && excluded.size == 1 -> {
+        val host = hostLabel(excluded.first())
+        AppI18n.pick("Exclude $host", "排除 $host", "排除 $host", "$host を除外")
+    }
+    else -> AppI18n.pick(
+        "${domains.size} selected · ${excluded.size} excluded", "已选 ${domains.size} · 排除 ${excluded.size}",
+        "已選 ${domains.size} · 排除 ${excluded.size}", "選択 ${domains.size} · 除外 ${excluded.size}",
+    )
 }
 
-private fun statusLabel(status: Int) = if (status == 0) "等待响应" else "${status}xx"
+private fun statusLabel(status: Int) = if (status == 0) AppI18n.pick("Pending", "等待响应", "等待回應", "応答待ち") else "${status}xx"
 private fun bounds(min: Int?, max: Int?) = when {
     min != null && max != null -> "$min–$max"
     min != null -> "≥$min"
@@ -99,13 +112,14 @@ private fun RequestFilter.statusSummary() =
 
 internal fun RequestFilter.activeFilters(): List<Pair<String, RequestFilter>> = buildList {
     if (app.isNotBlank()) add(app to copy(app = ""))
-    if (onlyIssues) add("仅看异常" to copy(onlyIssues = false))
+    if (onlyIssues) add(AppI18n.pick("Issues only", "仅看异常", "僅看異常", "異常のみ表示") to copy(onlyIssues = false))
     if (domains.isNotEmpty() || excluded.isNotEmpty()) add(domainSummary() to clearDomains())
-    if (subdomains) add("包含子域名" to copy(subdomains = false))
+    if (subdomains) add(AppI18n.pick("Include subdomains", "包含子域名", "包含子網域", "サブドメインを含める") to copy(subdomains = false))
     if (protocol.isNotEmpty()) add((protocolLabels[protocol] ?: protocol) to copy(protocol = ""))
     if (kinds.isNotEmpty()) add(kinds.joinToString { it.label } to copy(kinds = emptySet()))
     if (statuses.isNotEmpty() || minStatusCode != null || maxStatusCode != null) {
-        add("状态码 ${statusSummary()}" to copy(statuses = emptySet(), minStatusCode = null, maxStatusCode = null))
+        val label = AppI18n.pick("Status code", "状态码", "狀態碼", "ステータスコード")
+        add("$label ${statusSummary()}" to copy(statuses = emptySet(), minStatusCode = null, maxStatusCode = null))
     }
     addAll(moreFilters())
 }
@@ -117,9 +131,9 @@ private fun RequestFilter.moreFilters(): List<Pair<String, RequestFilter>> = bui
     if (methods.isNotEmpty()) add(methods.joinToString() to copy(methods = emptySet()))
     if (order != RequestOrder.NEWEST) add(order.label to copy(order = RequestOrder.NEWEST))
     if (area != SearchArea.URL) add(area.label to copy(area = SearchArea.URL))
-    if (useRegex) add("正则匹配" to copy(useRegex = false))
-    if (caseSensitive) add("区分大小写" to copy(caseSensitive = false))
-    if (hideUnknownTls) add("隐藏未识别 TLS" to copy(hideUnknownTls = false))
+    if (useRegex) add(AppI18n.pick("Regex match", "正则匹配", "正規表示式符合", "正規表現一致") to copy(useRegex = false))
+    if (caseSensitive) add(AppI18n.pick("Case sensitive", "区分大小写", "區分大小寫", "大文字/小文字を区別") to copy(caseSensitive = false))
+    if (hideUnknownTls) add(AppI18n.pick("Hide raw TLS", "隐藏原始 TLS", "隱藏原始 TLS", "生 TLS を隠す") to copy(hideUnknownTls = false))
 }
 
 @Composable
@@ -144,19 +158,19 @@ fun AdvancedFilters(
         Column(Modifier.fillMaxWidth().height(464.dp).padding(horizontal = 20.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!root) IconButton(onClick = back) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回筛选请求")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.filter_ui_back))
                 }
-                Text(page.title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(page.title), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 if (root) {
-                    TextButton(onClick = { draft = RequestFilter(query = draft.query) }) { Text("重置") }
+                    TextButton(onClick = { draft = RequestFilter(query = draft.query) }) { Text(stringResource(R.string.action_reset)) }
                 } else {
-                    TextButton(onClick = { draft = editing; back() }) { Text("完成") }
+                    TextButton(onClick = { draft = editing; back() }) { Text(stringResource(R.string.action_done)) }
                 }
             }
             if (root) {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    FilterToggle("仅看异常", draft.onlyIssues) { draft = draft.copy(onlyIssues = it) }
-                    val more = remember(draft) { draft.moreFilters().joinToString(" · ") { it.first } }
+                    FilterToggle(stringResource(R.string.filter_only_issues), draft.onlyIssues) { draft = draft.copy(onlyIssues = it) }
+                    val more = remember(draft, LocalConfiguration.current) { draft.moreFilters().joinToString(" · ") { it.first } }
                     FilterPage.entries.forEach { entry ->
                         val value = when (entry) {
                             FilterPage.DOMAIN -> draft.domainSummary()
@@ -171,9 +185,9 @@ fun AdvancedFilters(
                             Modifier.fillMaxWidth().clickable { editing = draft; page = entry }.heightIn(min = 54.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(entry.title, style = MaterialTheme.typography.bodyLarge)
+                            Text(stringResource(entry.title), style = MaterialTheme.typography.bodyLarge)
                             if (value == null) Spacer(Modifier.weight(1f)) else Text(
-                                value.ifEmpty { "不限" }, Modifier.weight(1f), textAlign = TextAlign.End,
+                                if (value.isEmpty()) stringResource(R.string.filter_unlimited) else value, Modifier.weight(1f), textAlign = TextAlign.End,
                                 color = if (value.isEmpty()) colors.onSurfaceVariant else colors.primary,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
@@ -186,7 +200,7 @@ fun AdvancedFilters(
                     onClick = { onApply(draft); onClose() },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).heightIn(min = 48.dp),
                     shape = MaterialTheme.shapes.medium,
-                ) { Text("查看 $count 条结果") }
+                ) { Text(stringResource(R.string.filter_ui_results, count)) }
             } else if (page == FilterPage.DOMAIN) {
                 DomainPicker(packets, editing) { editing = it }
             } else key(page) {
@@ -202,19 +216,19 @@ fun AdvancedFilters(
                             }
                         }
                         FilterPage.KIND -> kindGroups.forEach { (heading, kinds) ->
-                            FilterSection(heading) {
-                                FilterChips(kinds, { it.label }, { it in editing.kinds }) {
+                            FilterSection(stringResource(heading)) {
+                                FilterChips(kinds, { it.displayLabel() }, { it in editing.kinds }) {
                                     editing = editing.copy(kinds = editing.kinds.toggled(it))
                                 }
                             }
                         }
                         FilterPage.STATUS -> {
-                            FilterChips((0..5).toList(), ::statusLabel, { it in editing.statuses }) {
+                            FilterChips((0..5).toList(), { if (it == 0) stringResource(R.string.filter_waiting_response) else statusLabel(it) }, { it in editing.statuses }) {
                                 editing = editing.copy(statuses = editing.statuses.toggled(it))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                BoundField("起始状态码", editing.minStatusCode) { editing = editing.copy(minStatusCode = it) }
-                                BoundField("结束状态码", editing.maxStatusCode) { editing = editing.copy(maxStatusCode = it) }
+                                BoundField(stringResource(R.string.filter_min_status), editing.minStatusCode) { editing = editing.copy(minStatusCode = it) }
+                                BoundField(stringResource(R.string.filter_max_status), editing.maxStatusCode) { editing = editing.copy(maxStatusCode = it) }
                             }
                         }
                         FilterPage.MORE -> MoreConditions(editing) { editing = it }
@@ -249,8 +263,13 @@ private fun ProtocolChoices(protocol: String, hasHttp3: Boolean, inHistory: Bool
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(label, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!enabled) SmallLabel(if (inHistory) "当前会话没有 HTTP/3 记录" else "暂不支持实时抓取，仅可筛选导入记录")
+                    val title = when (value) {
+                        "" -> stringResource(R.string.filter_unlimited)
+                        "TLS" -> stringResource(R.string.filter_ui_unknown_tls)
+                        else -> label
+                    }
+                    Text(title, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!enabled) SmallLabel(stringResource(if (inHistory) R.string.filter_ui_http3_absent else R.string.filter_ui_http3_import))
                 }
                 RadioButton(selected = selected, enabled = enabled, onClick = null)
             }
@@ -261,34 +280,34 @@ private fun ProtocolChoices(protocol: String, hasHttp3: Boolean, inHistory: Bool
 
 @Composable
 private fun MoreConditions(draft: RequestFilter, onChange: (RequestFilter) -> Unit) {
-    FilterSection("请求方法") {
+    FilterSection(stringResource(R.string.filter_method)) {
         FilterChips(PacketReplay.methods, { it }, { it in draft.methods }) {
             onChange(draft.copy(methods = draft.methods.toggled(it)))
         }
     }
-    FilterSection("耗时区间 (ms)") {
-        FilterChips(listOf(null, 200, 500, 1000), { it?.let { ms -> "≥${ms}ms" } ?: "不限" },
+    FilterSection(stringResource(R.string.filter_latency)) {
+        FilterChips(listOf(null, 200, 500, 1000), { it?.let { ms -> "≥${ms}ms" } ?: stringResource(R.string.filter_unlimited) },
             { draft.minDurationMs == it && draft.maxDurationMs == null }) {
             onChange(draft.copy(minDurationMs = it, maxDurationMs = null))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BoundField("最小 ms", draft.minDurationMs) { onChange(draft.copy(minDurationMs = it)) }
-            BoundField("最大 ms", draft.maxDurationMs) { onChange(draft.copy(maxDurationMs = it)) }
+            BoundField(stringResource(R.string.filter_min_ms), draft.minDurationMs) { onChange(draft.copy(minDurationMs = it)) }
+            BoundField(stringResource(R.string.filter_max_ms), draft.maxDurationMs) { onChange(draft.copy(maxDurationMs = it)) }
         }
     }
-    FilterSection("搜索范围") {
-        FilterChips(SearchArea.entries, { it.label }, { it == draft.area }) { onChange(draft.copy(area = it)) }
+    FilterSection(stringResource(R.string.filter_search_area)) {
+        FilterChips(SearchArea.entries, { stringResource(it.labelRes()) }, { it == draft.area }) { onChange(draft.copy(area = it)) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = draft.useRegex, onClick = { onChange(draft.copy(useRegex = !draft.useRegex)) },
-                label = { Text("正则匹配") })
+                label = { Text(stringResource(R.string.filter_regex_match)) })
             FilterChip(selected = draft.caseSensitive, onClick = { onChange(draft.copy(caseSensitive = !draft.caseSensitive)) },
-                label = { Text("区分大小写") })
+                label = { Text(stringResource(R.string.common_case_sensitive)) })
         }
     }
-    FilterSection("排序") {
-        ChoiceSegments(RequestOrder.entries, draft.order, { it.label }) { onChange(draft.copy(order = it)) }
+    FilterSection(stringResource(R.string.filter_order)) {
+        ChoiceSegments(RequestOrder.entries, draft.order, { stringResource(it.labelRes()) }) { onChange(draft.copy(order = it)) }
     }
-    FilterToggle("隐藏未识别 TLS 原始记录", draft.hideUnknownTls) {
+    FilterToggle(stringResource(R.string.filter_hide_raw_tls), draft.hideUnknownTls) {
         onChange(draft.copy(hideUnknownTls = it, protocol = if (it && draft.protocol == "TLS") "" else draft.protocol))
     }
 }
@@ -308,13 +327,14 @@ private fun ColumnScope.DomainPicker(packets: List<Packet>, draft: RequestFilter
     val canAdd = normalized.isNotBlank() && normalized.none(Char::isWhitespace) &&
         ('.' in normalized || ':' in normalized || normalized == "localhost") &&
         (normalized !in traffic && normalized !in draft.domains || wildcard && (!draft.subdomains || normalized !in draft.domains))
-    val hosts = remember(traffic, draft.domains, draft.excluded, query) {
+    val hosts = remember(traffic, draft.domains, draft.excluded, query, LocalConfiguration.current) {
         (traffic.keys + draft.domains + draft.excluded)
-            .filter { query.isBlank() || it.contains(normalized.ifBlank { query.trim() }, ignoreCase = true) }
+            .filter { query.isBlank() || it.contains(normalized.ifBlank { query.trim() }, ignoreCase = true) ||
+                AppI18n.isUnknownHost(it) && AppI18n.unknownHost().contains(query.trim(), ignoreCase = true) }
             .sortedWith(compareByDescending<String> { traffic[it]?.count ?: 0 }.thenBy { it })
     }
     val hasRules = draft.domains.isNotEmpty() || draft.excluded.isNotEmpty()
-    PickerSearchField(query, { query = it }, "搜索或输入域名") {
+    PickerSearchField(query, { query = it }, stringResource(R.string.filter_domain_search)) {
         if (canAdd) {
             TextButton(onClick = {
                 onChange(draft.copy(
@@ -322,7 +342,7 @@ private fun ColumnScope.DomainPicker(packets: List<Packet>, draft: RequestFilter
                     subdomains = draft.subdomains || wildcard,
                 ))
                 query = ""
-            }) { Text("添加") }
+            }) { Text(stringResource(R.string.action_add)) }
         }
     }
     Row(
@@ -330,10 +350,10 @@ private fun ColumnScope.DomainPicker(packets: List<Packet>, draft: RequestFilter
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         FilterChip(selected = draft.subdomains, onClick = { onChange(draft.copy(subdomains = !draft.subdomains)) },
-            label = { Text("包含子域名") })
+            label = { Text(stringResource(R.string.filter_include_subdomains)) })
         if (hasRules) {
-            SmallLabel("已选 ${draft.domains.size} · 排除 ${draft.excluded.size}", Modifier.weight(1f))
-            TextButton(onClick = { onChange(draft.clearDomains()) }) { Text("清空") }
+            SmallLabel(stringResource(R.string.filter_domain_counts, draft.domains.size, draft.excluded.size), Modifier.weight(1f))
+            TextButton(onClick = { onChange(draft.clearDomains()) }) { Text(stringResource(R.string.action_clear)) }
         }
     }
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
@@ -341,6 +361,8 @@ private fun ColumnScope.DomainPicker(packets: List<Packet>, draft: RequestFilter
             val included = host in draft.domains
             val excluded = host in draft.excluded
             val stats = traffic[host]
+            val shownHost = displayHost(host)
+            val meta = stringResource(R.string.capture_summary_count, stats?.count ?: 0, formatBytes(stats?.bytes ?: 0L))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier.weight(1f).toggleable(value = included, role = Role.Checkbox) { checked ->
@@ -353,8 +375,8 @@ private fun ColumnScope.DomainPicker(packets: List<Packet>, draft: RequestFilter
                 ) {
                     Checkbox(checked = included, onCheckedChange = null)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(host, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        SmallLabel("${stats?.count ?: 0} 条 · ${formatBytes(stats?.bytes ?: 0L)}${if (excluded) " · 已排除" else ""}")
+                        Text(shownHost, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        SmallLabel(if (excluded) "$meta · ${stringResource(R.string.filter_excluded)}" else meta)
                     }
                 }
                 IconToggleButton(checked = excluded, onCheckedChange = { checked ->
@@ -363,13 +385,13 @@ private fun ColumnScope.DomainPicker(packets: List<Packet>, draft: RequestFilter
                         domains = draft.domains - host,
                     ))
                 }) {
-                    Icon(Icons.Outlined.Block, if (excluded) "取消排除 $host" else "排除 $host", Modifier.size(20.dp),
+                    Icon(Icons.Outlined.Block, stringResource(if (excluded) R.string.filter_unexclude else R.string.filter_exclude, shownHost), Modifier.size(20.dp),
                         tint = if (excluded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
         if (hosts.isEmpty()) item {
-            SmallLabel(if (query.isBlank()) "暂无捕获域名" else "没有匹配的域名", Modifier.padding(vertical = 16.dp))
+            SmallLabel(stringResource(if (query.isBlank()) R.string.filter_no_domains else R.string.filter_no_match_domains), Modifier.padding(vertical = 16.dp))
         }
     }
 }
@@ -398,7 +420,7 @@ private fun FilterSection(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun <T> FilterChips(choices: List<T>, label: (T) -> String, selected: (T) -> Boolean, choose: (T) -> Unit) {
+private fun <T> FilterChips(choices: List<T>, label: @Composable (T) -> String, selected: (T) -> Boolean, choose: (T) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         choices.forEach { choice ->
             val checked = selected(choice)
@@ -411,7 +433,7 @@ private fun <T> FilterChips(choices: List<T>, label: (T) -> String, selected: (T
 }
 
 @Composable
-internal fun <T> ChoiceSegments(choices: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
+internal fun <T> ChoiceSegments(choices: List<T>, selected: T, label: @Composable (T) -> String, choose: (T) -> Unit) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         choices.forEachIndexed { index, choice ->
             SegmentedButton(

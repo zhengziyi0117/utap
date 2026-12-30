@@ -1,0 +1,12 @@
+<resources>
+    <string name="filter_ui_requests">篩選請求</string>
+    <string name="filter_ui_more">更多條件</string>
+    <string name="filter_ui_common">常用</string>
+    <string name="filter_ui_structured">結構化資料</string>
+    <string name="filter_ui_other">其他</string>
+    <string name="filter_ui_back">返回篩選請求</string>
+    <string name="filter_ui_results">查看 %1$d 筆結果</string>
+    <string name="filter_ui_unknown_tls">未識別 TLS</string>
+    <string name="filter_ui_http3_absent">目前的工作階段沒有 HTTP/3 記錄</string>
+    <string name="filter_ui_http3_import">暫不支援即時擷取，僅可篩選匯入的記錄</string>
+</resources>

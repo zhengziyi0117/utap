@@ -61,7 +61,7 @@ object Http2Inspection {
                     val headers = runCatching { Http2HeaderDecoder.decode(block) }.getOrElse {
                         runCatching { Http2HeaderDecoder.decodePartial(block) }.getOrNull()?.let { partial ->
                             if (partial.missingDynamicCount > 0) {
-                                description.append("HPACK 压缩上下文缺少 ${partial.missingDynamicCount} 项动态表索引\n")
+                                description.append(AppI18n.http2MissingDynamic(partial.missingDynamicCount))
                             }
                             partial.headers
                         }
@@ -73,14 +73,14 @@ object Http2Inspection {
                             host = headers[":authority"] ?: headers["host"]; path = headers[":path"]; method = headers[":method"]; status = headers[":status"]?.toIntOrNull(); stream = id
                         }
                         headers.forEach { (key, value) -> description.append(key).append(": ").append(value).append('\n') }
-                    } else description.append("HPACK 头块无效，保留原始帧\n")
+                    } else description.append(AppI18n.http2InvalidHeaderBlock())
                 }
             }
             description.append('\n')
             offset += 9 + length
         }
         if(frames == 0 || !recognized) return null
-        if(offset < data.size) description.append("剩余 ${data.size-offset} 字节可能为跨事件分片，未重组\n")
+        if(offset < data.size) description.append(AppI18n.http2RemainingFragment(data.size-offset))
         return Result(description.toString(), host, path, method, status, stream)
     }
 }

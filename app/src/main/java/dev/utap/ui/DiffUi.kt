@@ -16,10 +16,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.utap.R
 import dev.utap.data.DiffOp
 import dev.utap.data.DiffResult
 import dev.utap.data.Packet
@@ -29,7 +31,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val VisibleLineLimit = 800
-private val sectionTitles = listOf("概览", "请求头", "响应头", "请求体", "响应体")
+private val sectionTitleRes = listOf(
+    R.string.diff_sec_overview,
+    R.string.diff_sec_req_headers,
+    R.string.diff_sec_resp_headers,
+    R.string.diff_sec_req_body,
+    R.string.diff_sec_resp_body,
+)
 
 @Composable
 fun DiffLinesView(
@@ -47,12 +55,12 @@ fun DiffLinesView(
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("+${result.stats.added}", color = semantic.success, style = MaterialTheme.typography.labelLarge)
             Text("-${result.stats.removed}", color = colors.error, style = MaterialTheme.typography.labelLarge)
-            SmallLabel("${result.stats.unchanged} 行相同")
-            if (result.truncated) Tag("对比已截断", TagTone.Warning)
+            SmallLabel(stringResource(R.string.diff_unchanged_lines, result.stats.unchanged))
+            if (result.truncated) Tag(stringResource(R.string.diff_truncated), TagTone.Warning)
         }
         Surface(Modifier.fillMaxWidth(), color = colors.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
             if (lines.isEmpty()) {
-                Text(if (result.truncated) "已对比部分未发现差异" else "两份内容完全一致",
+                Text(stringResource(if (result.truncated) R.string.diff_no_diff_partial else R.string.diff_identical),
                     Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
             } else {
                 Column(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
@@ -74,7 +82,7 @@ fun DiffLinesView(
                 }
             }
         }
-        if (lines.size > VisibleLineLimit) SmallLabel("仅显示前 ${VisibleLineLimit} 行，共 ${lines.size} 行")
+        if (lines.size > VisibleLineLimit) SmallLabel(stringResource(R.string.diff_visible_limit, VisibleLineLimit, lines.size))
     }
 }
 
@@ -98,16 +106,17 @@ fun PacketDiffDialog(
             listOf(it.summaryDiff, it.requestHeadersDiff, it.responseHeadersDiff, it.requestBodyDiff, it.responseBodyDiff)
         }
         Scaffold(Modifier.fillMaxSize(), topBar = {
-            TopAppBar(title = { Text("请求对比 (Diff)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(onClose) { Icon(Icons.Outlined.Close, "关闭") } },
+            TopAppBar(title = { Text(stringResource(R.string.diff_title), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = { IconButton(onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.action_close)) } },
                 actions = {
-                    FilterChip(onlyChanges, { onlyChanges = !onlyChanges }, { Text("仅看差异") },
+                    FilterChip(onlyChanges, { onlyChanges = !onlyChanges }, { Text(stringResource(R.string.diff_only_changes)) },
                         modifier = Modifier.padding(end = 8.dp))
                 })
         }) { insets ->
             Column(Modifier.padding(insets).fillMaxSize()) {
                 PrimaryScrollableTabRow(selectedTabIndex = selected, edgePadding = 8.dp) {
-                    sectionTitles.forEachIndexed { index, title ->
+                    sectionTitleRes.forEachIndexed { index, titleRes ->
+                        val title = stringResource(titleRes)
                         val stats = sections?.get(index)?.stats
                         val changes = (stats?.added ?: 0) + (stats?.removed ?: 0)
                         Tab(selected == index, { selected = index }, text = {
@@ -137,9 +146,9 @@ fun PacketDiffDialog(
 private fun PacketSummary(label: String, packet: Packet, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text("$label  ${packet.method}  ${packet.status ?: "—"}", style = MaterialTheme.typography.titleSmall)
-        Text(packet.host, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        SmallLabel(packet.path, maxLines = 2)
-        SmallLabel(packet.durationMs?.let { "$it ms" } ?: "耗时未知")
-        if (packet.truncated) Tag("采集已截断", TagTone.Warning)
+        Text(displayHost(packet.host), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        SmallLabel(displayPath(packet.path), maxLines = 2)
+        SmallLabel(packet.durationMs?.let { "$it ms" } ?: stringResource(R.string.diff_unknown_latency))
+        if (packet.truncated) Tag(stringResource(R.string.diff_capture_truncated), TagTone.Warning)
     }
 }

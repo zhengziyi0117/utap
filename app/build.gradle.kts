@@ -12,8 +12,8 @@ android {
         applicationId = "dev.utap"
         minSdk = 28
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.8.0-preview.1"
+        versionCode = 12
+        versionName = "0.8.0-preview.2"
     }
     signingConfigs {
         create("release") {
@@ -41,6 +41,11 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    bundle {
+        language {
+            enableSplit = false
+        }
     }
 }
 

@@ -78,7 +78,7 @@ class AppIdentityResolver(private val context: Context) {
         val resolvedUid = packet.uid ?: procIdentity?.uid
         val uidPackages = resolvedUid?.let { pm.getPackagesForUid(it).orEmpty().toList() }.orEmpty()
         val pkg = resolvePacketPackage(resolvedUid, procIdentity, uidPackages, preferredPackage, preferredUid)
-            ?: return if(packet.packageName.isNotBlank()) packet else packet.copy(app = "未知应用 · PID ${packet.pid}")
+            ?: return if(packet.packageName.isNotBlank()) packet else packet.copy(app = AppI18n.unknownApp(packet.pid))
         val label = labels.getOrPut(pkg) {
             runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }
                 .getOrElse { if (pkg == preferredPackage && preferredLabel.isNotBlank()) preferredLabel else pkg }

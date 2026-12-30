@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_ui_capture">抓包與通知</string>
+    <string name="settings_ui_rules">規則管理</string>
+    <string name="settings_ui_advanced">進階設定</string>
+    <string name="settings_ui_updates">版本更新</string>
+    <string name="settings_ui_engine_error">引擎異常</string>
+    <string name="settings_ui_update_available">有新版本</string>
+    <string name="settings_ui_during_capture">抓包時</string>
+    <string name="settings_ui_notifications">通知</string>
+    <string name="settings_ui_engine_warning">抓包引擎異常，請檢查設定與日誌</string>
+    <string name="settings_ui_advanced_hint">一般情況下不需修改</string>
+    <string name="settings_ui_engine_details">二進位路徑、TLS 函式庫、PID</string>
+    <string name="settings_ui_log_details">排查啟動與掛載問題</string>
+    <string name="settings_ui_logs_empty">尚無檢查結果或引擎日誌</string>
+    <string name="settings_ui_guide_capture">在抓包頁選擇應用程式並開始抓包。如需冷重啟目標應用程式，請從右上角選單開啟「抓包工具」。預設不會自動重新啟動。</string>
+    <string name="settings_ui_guide_details">點選記錄即可檢視請求、回應和原始位元組。在「工具」中開啟 HTTP 建構器即可新增請求。</string>
+    <string name="settings_ui_back">返回</string>
+    <string name="settings_ui_channel">更新管道</string>
+    <string name="settings_ui_preview_hint">接收預覽版和較新的正式版，預覽功能可能不穩定。</string>
+    <string name="settings_ui_stable_hint">只接收正式版，切換管道不會降級。</string>
+    <string name="settings_ui_auto_update">自動檢查更新</string>
+    <string name="settings_ui_auto_update_hint">未抓包時回到前景，每 24 小時透過 GitHub 檢查一次。下載和安裝前會先徵求確認。</string>
+    <string name="settings_ui_current_version">目前版本 v%1$s</string>
+    <string name="settings_ui_new_version">新版本 v%1$s · %2$.1f MB</string>
+    <string name="settings_ui_stop_before_update">請先停止抓包再更新</string>
+    <string name="settings_ui_progress">正在下載 %1$d%%</string>
+    <string name="settings_ui_download">下載更新</string>
+    <string name="settings_ui_install_hint">首次安裝前，請在系統設定中允許 uTap 安裝應用程式。</string>
+    <string name="settings_ui_install_permission">請在系統設定中允許 uTap 安裝應用程式</string>
+    <string name="settings_ui_install">安裝更新</string>
+    <string name="settings_ui_checking">正在檢查…</string>
+    <string name="settings_ui_check">檢查更新</string>
+    <string name="settings_ui_locked">抓包期間無法修改，請先停止抓包</string>
+</resources>

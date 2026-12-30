@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_ui_capture">Capture and notifications</string>
+    <string name="settings_ui_rules">Rules</string>
+    <string name="settings_ui_advanced">Advanced</string>
+    <string name="settings_ui_updates">Updates</string>
+    <string name="settings_ui_engine_error">Engine error</string>
+    <string name="settings_ui_update_available">Update available</string>
+    <string name="settings_ui_during_capture">During capture</string>
+    <string name="settings_ui_notifications">Notifications</string>
+    <string name="settings_ui_engine_warning">Capture engine error. Check the configuration and logs.</string>
+    <string name="settings_ui_advanced_hint">Most users can keep the defaults.</string>
+    <string name="settings_ui_engine_details">Binary path, TLS library, PID</string>
+    <string name="settings_ui_log_details">Troubleshoot startup and probe attachment</string>
+    <string name="settings_ui_logs_empty">No diagnostics or engine logs yet</string>
+    <string name="settings_ui_guide_capture">Choose an app in Capture and start capturing. To restart the app, open Capture tools from the top-right menu. Automatic restarts are off by default.</string>
+    <string name="settings_ui_guide_details">Tap a record to inspect the request, response and raw bytes. To create an HTTP request, go to Tools.</string>
+    <string name="settings_ui_back">Back</string>
+    <string name="settings_ui_channel">Update channel</string>
+    <string name="settings_ui_preview_hint">Get previews and newer stable releases. Preview features may be unstable.</string>
+    <string name="settings_ui_stable_hint">Get stable releases only. Switching channels does not downgrade the app.</string>
+    <string name="settings_ui_auto_update">Check for updates automatically</string>
+    <string name="settings_ui_auto_update_hint">When you return to uTap while capture is off, it checks GitHub at most once every 24 hours. You choose when to download and install.</string>
+    <string name="settings_ui_current_version">Current version v%1$s</string>
+    <string name="settings_ui_new_version">New version v%1$s · %2$.1f MB</string>
+    <string name="settings_ui_stop_before_update">Stop capturing before updating.</string>
+    <string name="settings_ui_progress">Downloading %1$d%%</string>
+    <string name="settings_ui_download">Download update</string>
+    <string name="settings_ui_install_hint">Before the first install, allow uTap to install apps in system settings.</string>
+    <string name="settings_ui_install_permission">Allow uTap to install apps in system settings.</string>
+    <string name="settings_ui_install">Install update</string>
+    <string name="settings_ui_checking">Checking…</string>
+    <string name="settings_ui_check">Check for updates</string>
+    <string name="settings_ui_locked">Stop capturing to edit the engine configuration.</string>
+</resources>

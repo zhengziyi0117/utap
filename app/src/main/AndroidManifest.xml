@@ -18,9 +18,11 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="uTap"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
-        android:theme="@style/Theme.UTap">
+        android:theme="@style/Theme.UTap"
+        tools:targetApi="33">
         <provider
             android:name=".data.UpdateFileProvider"
             android:authorities="${applicationId}.updates"

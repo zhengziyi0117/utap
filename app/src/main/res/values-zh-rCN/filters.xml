@@ -1,0 +1,12 @@
+<resources>
+    <string name="filter_ui_requests">筛选请求</string>
+    <string name="filter_ui_more">更多条件</string>
+    <string name="filter_ui_common">常用</string>
+    <string name="filter_ui_structured">结构化数据</string>
+    <string name="filter_ui_other">其他</string>
+    <string name="filter_ui_back">返回筛选请求</string>
+    <string name="filter_ui_results">查看 %1$d 条结果</string>
+    <string name="filter_ui_unknown_tls">未识别 TLS</string>
+    <string name="filter_ui_http3_absent">当前会话没有 HTTP/3 记录</string>
+    <string name="filter_ui_http3_import">暂不支持实时抓取，仅可筛选导入记录</string>
+</resources>

@@ -1,11 +1,13 @@
 package dev.utap.data
 
+import androidx.annotation.StringRes
+import dev.utap.R
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-internal enum class UpdateChannel(val label: String) {
-    STABLE("正式版"), PREVIEW("预览版");
+internal enum class UpdateChannel(@get:StringRes val label: Int) {
+    STABLE(R.string.update_stable_channel), PREVIEW(R.string.update_preview_channel);
 
     companion object {
         fun defaultFor(version: String) =
@@ -39,15 +41,15 @@ internal object UpdateCatalog {
     private val digestPattern = Regex("sha256:([0-9a-fA-F]{64})")
 
     fun apkUrl(version: String): String {
-        require(parseVersion(version) != null) { "更新版本号无效" }
+        require(parseVersion(version) != null) { AppI18n.pick("Invalid update version", "更新版本号无效", "更新版本號無效", "更新バージョンが無効です") }
         return "https://github.com/$REPO/releases/download/v$version/uTap-v$version-arm64-release.apk"
     }
 
     fun select(raw: String, channel: UpdateChannel, currentVersion: String): UpdateRelease? {
         val input = JSONTokener(raw)
         val releases = input.nextValue()
-        require(releases is JSONArray && input.nextClean() == '\u0000') { "更新列表格式错误" }
-        var newest = parseVersion(currentVersion.removePrefix("v")) ?: error("当前版本号无效")
+        require(releases is JSONArray && input.nextClean() == '\u0000') { AppI18n.pick("Invalid release list", "更新列表格式错误", "更新清單格式錯誤", "リリース一覧の形式が正しくありません") }
+        var newest = parseVersion(currentVersion.removePrefix("v")) ?: error(AppI18n.pick("Invalid installed version", "当前版本号无效", "目前版本號無效", "現在のバージョンが無効です"))
         var selected: JSONObject? = null
         for (i in 0 until releases.length()) {
             val release = releases.optJSONObject(i) ?: continue
@@ -76,6 +78,9 @@ internal object UpdateCatalog {
             val hash = digestPattern.matchEntire(asset.optString("digest")) ?: continue
             return UpdateRelease(version, url, hash.groupValues[1].lowercase(), size)
         }
-        error("v$version 缺少有效的 arm64 安装包或 SHA-256 校验信息")
+        error(AppI18n.pick(
+            "v$version lacks a valid arm64 APK or SHA-256 checksum", "v$version 缺少有效的 arm64 安装包或 SHA-256 校验信息",
+            "v$version 缺少有效的 arm64 安裝檔或 SHA-256 校驗碼", "v$version に有効な arm64 APK または SHA-256 チェックサムがありません",
+        ))
     }
 }

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_ui_capture">キャプチャと通知</string>
+    <string name="settings_ui_rules">ルール管理</string>
+    <string name="settings_ui_advanced">詳細設定</string>
+    <string name="settings_ui_updates">アプリの更新</string>
+    <string name="settings_ui_engine_error">エンジンエラー</string>
+    <string name="settings_ui_update_available">更新あり</string>
+    <string name="settings_ui_during_capture">キャプチャ中</string>
+    <string name="settings_ui_notifications">通知</string>
+    <string name="settings_ui_engine_warning">キャプチャエンジンの設定とログを確認してください</string>
+    <string name="settings_ui_advanced_hint">通常は変更する必要はありません</string>
+    <string name="settings_ui_engine_details">バイナリのパス、TLS ライブラリ、PID</string>
+    <string name="settings_ui_log_details">起動やプローブの接続に関する問題を調べる</string>
+    <string name="settings_ui_logs_empty">診断結果やエンジンログはまだありません</string>
+    <string name="settings_ui_guide_capture">キャプチャ画面でアプリを選択して開始します。対象アプリを再起動するには右上のメニューから「キャプチャツール」を開きます。自動再起動は初期設定でオフです。</string>
+    <string name="settings_ui_guide_details">記録をタップするとリクエスト、レスポンス、元のバイト列を確認できます。「ツール」で HTTP リクエストを作成できます。</string>
+    <string name="settings_ui_back">戻る</string>
+    <string name="settings_ui_channel">更新チャンネル</string>
+    <string name="settings_ui_preview_hint">プレビュー版と新しい安定版を受け取ります。プレビュー機能は動作が不安定な場合があります。</string>
+    <string name="settings_ui_stable_hint">安定版のみを受け取ります。チャンネルを切り替えてもダウングレードされません。</string>
+    <string name="settings_ui_auto_update">更新を自動で確認</string>
+    <string name="settings_ui_auto_update_hint">キャプチャ停止中にアプリを開くと、24 時間に 1 回まで GitHub で更新を確認します。ダウンロードとインストールの前に確認を求めます。</string>
+    <string name="settings_ui_current_version">現在のバージョン v%1$s</string>
+    <string name="settings_ui_new_version">新しいバージョン v%1$s · %2$.1f MB</string>
+    <string name="settings_ui_stop_before_update">更新する前にキャプチャを停止してください</string>
+    <string name="settings_ui_progress">ダウンロード中 %1$d%%</string>
+    <string name="settings_ui_download">更新をダウンロード</string>
+    <string name="settings_ui_install_hint">初回インストール前にシステム設定で uTap によるアプリのインストールを許可してください。</string>
+    <string name="settings_ui_install_permission">システム設定で uTap によるアプリのインストールを許可してください</string>
+    <string name="settings_ui_install">更新をインストール</string>
+    <string name="settings_ui_checking">確認中…</string>
+    <string name="settings_ui_check">更新を確認</string>
+    <string name="settings_ui_locked">設定を変更するにはキャプチャを停止してください</string>
+</resources>

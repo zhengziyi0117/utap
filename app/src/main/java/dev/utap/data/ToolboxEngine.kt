@@ -55,7 +55,7 @@ object ToolboxEngine {
 
     fun decodeJwt(token: String, nowMs: Long = System.currentTimeMillis()): Result<JwtDecoded> = runCatching {
         val parts = token.trim().replaceFirst(Regex("""(?i)^Bearer\s+"""), "").split('.')
-        require(parts.size == 3) { "JWT 应包含三段" }
+        require(parts.size == 3) { AppI18n.jwtThreeParts() }
         fun json(part: String) = JSONObject(Base64.getUrlDecoder().decode(part).toString(Charsets.UTF_8))
         val header = json(parts[0])
         val payload = json(parts[1])
@@ -72,7 +72,7 @@ object ToolboxEngine {
 
     fun timestampToDate(input: String): Result<String> = runCatching {
         val raw = input.trim()
-        val value = raw.toLongOrNull() ?: error("请输入整数时间戳")
+        val value = raw.toLongOrNull() ?: error(AppI18n.timestampMustBeInt())
         val digits = raw.removePrefix("-").removePrefix("+").length
         val instant = if (digits <= 10) Instant.ofEpochSecond(value) else Instant.ofEpochMilli(value)
         localFormat.format(instant.atZone(ZoneId.systemDefault())) + "\n" + utcFormat.format(instant)
@@ -124,7 +124,7 @@ object ToolboxEngine {
         when (outputEncoding) {
             CryptoEncoding.BASE64 -> BodyPreview.base64(bytes)
             CryptoEncoding.HEX -> hex(bytes)
-            CryptoEncoding.UTF8 -> error("密文输出请选择 Base64 或 Hex")
+            CryptoEncoding.UTF8 -> error(AppI18n.cipherOutputEncodingError())
         }
     }
 

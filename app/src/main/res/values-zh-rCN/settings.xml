@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_ui_capture">抓包与通知</string>
+    <string name="settings_ui_rules">规则管理</string>
+    <string name="settings_ui_advanced">高级设置</string>
+    <string name="settings_ui_updates">版本更新</string>
+    <string name="settings_ui_engine_error">引擎异常</string>
+    <string name="settings_ui_update_available">有新版本</string>
+    <string name="settings_ui_during_capture">抓包时</string>
+    <string name="settings_ui_notifications">通知</string>
+    <string name="settings_ui_engine_warning">抓包引擎异常，请检查配置与日志</string>
+    <string name="settings_ui_advanced_hint">一般情况下无需修改</string>
+    <string name="settings_ui_engine_details">二进制路径、TLS 库、PID</string>
+    <string name="settings_ui_log_details">排查启动与挂载问题</string>
+    <string name="settings_ui_logs_empty">暂无检查结果或引擎日志</string>
+    <string name="settings_ui_guide_capture">在抓包页选择应用并开始抓包。需要冷重启目标应用时，在右上角菜单中打开「抓包工具」。自动冷重启默认关闭。</string>
+    <string name="settings_ui_guide_details">点记录查看请求、响应和原始字节。在「工具」中打开 HTTP 构造器可新建请求。</string>
+    <string name="settings_ui_back">返回</string>
+    <string name="settings_ui_channel">更新渠道</string>
+    <string name="settings_ui_preview_hint">接收预览版和更新的正式版，预览功能可能不稳定。</string>
+    <string name="settings_ui_stable_hint">只接收正式版，切换渠道不会降级。</string>
+    <string name="settings_ui_auto_update">自动检查更新</string>
+    <string name="settings_ui_auto_update_hint">未抓包时回到前台，每 24 小时通过 GitHub 检查一次。下载和安装前会征求确认。</string>
+    <string name="settings_ui_current_version">当前版本 v%1$s</string>
+    <string name="settings_ui_new_version">新版本 v%1$s · %2$.1f MB</string>
+    <string name="settings_ui_stop_before_update">请先停止抓包再更新</string>
+    <string name="settings_ui_progress">正在下载 %1$d%%</string>
+    <string name="settings_ui_download">下载更新</string>
+    <string name="settings_ui_install_hint">首次安装需在系统设置中允许来自 uTap 的应用。</string>
+    <string name="settings_ui_install_permission">请在系统设置中允许 uTap 安装应用</string>
+    <string name="settings_ui_install">安装更新</string>
+    <string name="settings_ui_checking">正在检查…</string>
+    <string name="settings_ui_check">检查更新</string>
+    <string name="settings_ui_locked">抓包期间无法修改，请先停止抓包</string>
+</resources>

@@ -9,7 +9,7 @@ internal fun JSONObject.nullableInt(key: String): Int? = if (isNull(key)) null e
 internal fun parseJsonObject(text: String): JSONObject {
     val input = JSONTokener(text.removePrefix("\uFEFF"))
     val value = input.nextValue()
-    require(value is JSONObject && input.nextClean() == '\u0000') { "文件必须包含一个完整的 JSON 对象" }
+    require(value is JSONObject && input.nextClean() == '\u0000') { AppI18n.jsonMustBeSingleObject() }
     return value
 }
 
@@ -72,7 +72,7 @@ object PacketJsonCodec {
             status = nullableInt("status"), protocol = optString("protocol", "HTTPS"),
             bytes = getLong("bytes"), durationMs = nullableInt("durationMs"), pid = getInt("pid"),
             request = optString("request"), response = optString("response"), demo = optBoolean("demo"),
-            direction = optString("direction", "请求"), truncated = optBoolean("truncated"),
+            direction = optString("direction", AppI18n.directionRequest()), truncated = optBoolean("truncated"),
             threadName = optString("threadName"), nativeUuid = optString("nativeUuid"),
             payloadBase64 = optString("payloadBase64"), uid = nullableInt("uid"),
             packageName = optString("packageName"), nativeTimestamp = optLong("nativeTimestamp"),

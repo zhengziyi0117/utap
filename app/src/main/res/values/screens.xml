@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_ui_filter">Filter</string>
+    <string name="list_ui_remove_filter">Remove filter</string>
+    <string name="list_ui_reset_filters">Reset filters</string>
+    <string name="list_ui_filtered_count">%1$d / %2$d</string>
+    <string name="list_ui_switch_view">Switch list view</string>
+    <string name="list_ui_resume">Resume live</string>
+    <string name="list_ui_stopped">Stopped</string>
+    <string name="list_ui_starting">Attaching capture engine…</string>
+    <string name="list_ui_start_hint">Choose an app and tap Start at the top right</string>
+    <string name="list_ui_check_engine">Check the engine logs in Settings › Advanced</string>
+    <string name="list_ui_decode_note">Decoding note</string>
+</resources>

@@ -18,8 +18,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.utap.R
 import dev.utap.data.AesMode
 import dev.utap.data.CryptoEncoding
 import dev.utap.data.DiffResult
@@ -45,7 +48,7 @@ import okio.ByteString
 private fun ToolPage(title: String, onBack: () -> Unit, content: LazyListScope.() -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回工具箱") }
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_back_toolbox)) }
             Text(title, style = MaterialTheme.typography.headlineSmall)
         }
         LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f).imePadding(),
@@ -80,7 +83,7 @@ private fun CopyValue(label: String, value: String) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     IconButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, value))) } }) {
-        Icon(Icons.Outlined.ContentCopy, "复制$label")
+        Icon(Icons.Outlined.ContentCopy, stringResource(R.string.action_copy_label, label))
     }
 }
 
@@ -92,12 +95,12 @@ private fun OutputCard(label: String, value: String, reuseLabel: String = "", re
             if (reuse != null) TextButton(onClick = reuse) { Text(reuseLabel) }
             CopyValue(label, value)
         }
-        SelectionContainer { Text(value.ifEmpty { "（空）" }, fontFamily = Mono) }
+        SelectionContainer { Text(value.ifEmpty { stringResource(R.string.common_empty_parens) }, fontFamily = Mono) }
     }
 }
 
 @Composable
-private fun <T> Choice(title: String, selected: T, options: List<T>, label: (T) -> String, change: (T) -> Unit) {
+private fun <T> Choice(title: String, selected: T, options: List<T>, label: @Composable (T) -> String, change: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick = { expanded = true }) { Text("$title · ${label(selected)}") }
@@ -145,10 +148,11 @@ private fun <T> toolJob(vararg inputs: Any?): ToolJob<T> = key(inputs.toList()) 
 @Composable
 private fun JobFeedback(busy: Boolean, error: Throwable?) {
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (error != null) Text(error.localizedMessage ?: "操作失败", color = MaterialTheme.colorScheme.error)
+    if (error != null) Text(error.localizedMessage ?: stringResource(R.string.action_failed), color = MaterialTheme.colorScheme.error)
 }
 
-private data class SocketEntry(val direction: String, val timestamp: Long, val payload: String)
+private enum class SocketDirection { SYSTEM, SEND, RECEIVE }
+private data class SocketEntry(val direction: SocketDirection, val timestamp: Long, val payload: String)
 private val websocketClient by lazy { OkHttpClient() }
 
 @Composable
@@ -162,12 +166,13 @@ internal fun WebSocketClientTool(onBack: () -> Unit) {
     val entries = remember { mutableStateListOf<SocketEntry>() }
     var omitted by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    fun log(direction: String, text: String) {
+    val context = LocalContext.current
+    fun log(direction: SocketDirection, text: String) {
         if (entries.size == 200) {
             entries.removeAt(0)
             omitted++
         }
-        val preview = if (text.length > 8192) text.take(8192) + "…（显示已截断）" else text
+        val preview = if (text.length > 8192) text.take(8192) + context.getString(R.string.ws_truncated) else text
         entries.add(SocketEntry(direction, System.currentTimeMillis(), preview))
     }
     fun disconnect() {
@@ -181,10 +186,10 @@ internal fun WebSocketClientTool(onBack: () -> Unit) {
     fun connect() {
         try {
             val address = url.trim()
-            require(address.startsWith("ws://", true) || address.startsWith("wss://", true)) { "请输入 ws:// 或 wss:// 地址" }
+            require(address.startsWith("ws://", true) || address.startsWith("wss://", true)) { context.getString(R.string.ws_bad_url) }
             val builder = Request.Builder().url(address)
             headers.lineSequence().filter { it.isNotBlank() }.forEachIndexed { index, line ->
-                require(line.indexOf(':') > 0) { "请求头第 ${index + 1} 行缺少名称或冒号" }
+                require(line.indexOf(':') > 0) { context.getString(R.string.ws_bad_header_line, index + 1) }
                 builder.addHeader(line.substringBefore(':').trim(), line.substringAfter(':').trim())
             }
             socket = websocketClient.newWebSocket(builder.build(), object : WebSocketListener() {
@@ -194,68 +199,80 @@ internal fun WebSocketClientTool(onBack: () -> Unit) {
                 }
                 override fun onOpen(webSocket: WebSocket, response: Response) = update(webSocket) {
                     connected = true
-                    log("系统", "已连接 · HTTP ${response.code}")
+                    log(SocketDirection.SYSTEM, context.getString(R.string.ws_connected_code, response.code))
                 }
-                override fun onMessage(webSocket: WebSocket, text: String) = update(webSocket) { log("接收", text) }
+                override fun onMessage(webSocket: WebSocket, text: String) = update(webSocket) { log(SocketDirection.RECEIVE, text) }
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) = update(webSocket) {
                     val preview = bytes.substring(0, minOf(bytes.size, 4096)).hex()
-                    log("接收", "二进制 · ${bytes.size} 字节\n$preview")
+                    log(SocketDirection.RECEIVE, context.getString(R.string.ws_binary_bytes, bytes.size, preview))
                 }
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = update(webSocket) {
                     connected = false
                     closing = true
                     webSocket.close(1000, null)
-                    log("系统", "对端关闭 · $code $reason")
+                    log(SocketDirection.SYSTEM, context.getString(R.string.ws_peer_closing, code, reason))
                 }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = update(webSocket) {
                     connected = false
                     socket = null
                     closing = false
-                    log("系统", "已断开 · $code $reason")
+                    log(SocketDirection.SYSTEM, context.getString(R.string.ws_closed_code, code, reason))
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = update(webSocket) {
                     connected = false
                     socket = null
                     closing = false
-                    log("系统", "连接失败 · ${t.localizedMessage ?: response?.code ?: "网络错误"}")
+                    val detail = t.localizedMessage ?: response?.code?.toString() ?: context.getString(R.string.ws_network_error)
+                    log(SocketDirection.SYSTEM, context.getString(R.string.ws_connect_failed, detail))
                 }
             })
-            log("系统", "连接中")
+            log(SocketDirection.SYSTEM, context.getString(R.string.ws_connecting))
         } catch (e: IllegalArgumentException) {
-            log("系统", e.localizedMessage ?: "连接参数有误")
+            log(SocketDirection.SYSTEM, e.localizedMessage ?: context.getString(R.string.ws_bad_params))
         }
     }
-    ToolPage("WebSocket 客户端", onBack) {
+    ToolPage(stringResource(R.string.tool_ws), onBack) {
         item { ToolField("URL", url, { url = it }, hint = "wss://echo.websocket.events", enabled = socket == null) }
-        item { ToolField("请求头（可选）", headers, { headers = it }, 2, "每行一个 Name: Value", socket == null) }
+        item { ToolField(stringResource(R.string.ws_headers_optional), headers, { headers = it }, 2, stringResource(R.string.ws_headers_hint), socket == null) }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(onClick = {
                     if (socket == null) connect() else {
                         disconnect()
-                        log("系统", "已断开")
+                        log(SocketDirection.SYSTEM, context.getString(R.string.ws_disconnected))
                     }
-                }, enabled = socket != null || url.isNotBlank()) { Text(if (socket == null) "连接" else "断开连接") }
-                Tag(if (connected) "已连接" else if (closing) "断开中" else if (socket != null) "连接中" else "已断开",
-                    if (connected) TagTone.Success else TagTone.Neutral)
+                }, enabled = socket != null || url.isNotBlank()) {
+                    Text(stringResource(if (socket == null) R.string.ws_connect else R.string.ws_disconnect))
+                }
+                Tag(stringResource(when {
+                    connected -> R.string.ws_connected
+                    closing -> R.string.ws_disconnecting
+                    socket != null -> R.string.ws_connecting
+                    else -> R.string.ws_disconnected
+                }), if (connected) TagTone.Success else TagTone.Neutral)
             }
         }
-        item { ToolField("消息", message, { message = it }, 2) }
+        item { ToolField(stringResource(R.string.ws_message), message, { message = it }, 2) }
         item {
             Actions {
                 Button(onClick = {
                     if (socket?.send(message) == true) {
-                        log("发送", message)
+                        log(SocketDirection.SEND, message)
                         message = ""
-                    } else log("系统", "消息未能加入发送队列")
-                }, enabled = connected) { Text("发送") }
-                TextButton(onClick = { entries.clear(); omitted = 0 }, enabled = entries.isNotEmpty()) { Text("清除日志") }
+                    } else log(SocketDirection.SYSTEM, context.getString(R.string.ws_enqueue_failed))
+                }, enabled = connected) { Text(stringResource(R.string.replay_send)) }
+                TextButton(onClick = { entries.clear(); omitted = 0 }, enabled = entries.isNotEmpty()) { Text(stringResource(R.string.ws_clear_log)) }
             }
         }
-        if (omitted > 0) item { SmallLabel("仅保留最近 200 条，已省略 $omitted 条") }
+        if (omitted > 0) item { SmallLabel(stringResource(R.string.ws_omitted, omitted)) }
         items(entries) { entry ->
+            val directionLabel = stringResource(when (entry.direction) {
+                SocketDirection.SYSTEM -> R.string.ws_system
+                SocketDirection.SEND -> R.string.common_direction_send
+                SocketDirection.RECEIVE -> R.string.common_direction_receive
+            })
             ToolCard {
-                SmallLabel("${entry.direction} · ${timeOf(entry.timestamp)}")
+                SmallLabel("$directionLabel · ${timeOf(entry.timestamp)}")
                 SelectionContainer { Text(entry.payload, fontFamily = Mono) }
             }
         }
@@ -266,12 +283,12 @@ internal fun WebSocketClientTool(onBack: () -> Unit) {
 internal fun ReplayTasksTool(onBack: () -> Unit) {
     val manager = ReplayTaskManager.shared
     val tasks by manager.tasks.collectAsStateWithLifecycle()
-    ToolPage("定时重放任务", onBack) {
+    ToolPage(stringResource(R.string.tool_tasks), onBack) {
         if (tasks.isEmpty()) item {
-            EmptyState(Icons.Outlined.Repeat, "暂无重放任务", "在 HTTP 构造器的菜单中打开「高级 / 定时重放」，设置次数与间隔后启动任务。")
+            EmptyState(Icons.Outlined.Repeat, stringResource(R.string.tasks_empty_title), stringResource(R.string.tasks_empty_desc))
         }
         if (tasks.any { it.status == ReplayTaskStatus.COMPLETED || it.status == ReplayTaskStatus.CANCELLED }) item {
-            TextButton(onClick = { manager.clearFinished() }) { Text("清除已完成") }
+            TextButton(onClick = { manager.clearFinished() }) { Text(stringResource(R.string.tasks_clear_finished)) }
         }
         items(tasks, key = { it.id }) { task ->
             ToolCard {
@@ -282,21 +299,23 @@ internal fun ReplayTasksTool(onBack: () -> Unit) {
                     ReplayTaskStatus.COMPLETED -> TagTone.Success
                     ReplayTaskStatus.CANCELLED -> TagTone.Neutral
                 }
-                Tag(task.status.label, tone)
+                Tag(stringResource(task.status.labelRes()), tone)
                 LinearProgressIndicator(progress = { task.completed.toFloat() / task.config.count },
                     modifier = Modifier.fillMaxWidth())
-                Text("${task.completed} / ${task.config.count} · 成功 ${task.succeeded} · 失败 ${task.failed}")
-                SmallLabel("最近状态码 ${task.lastStatusCode ?: "—"} · 耗时 ${task.lastDurationMs?.let { "$it ms" } ?: "—"}")
+                Text(stringResource(R.string.tasks_progress, task.completed, task.config.count, task.succeeded, task.failed))
+                SmallLabel(stringResource(R.string.tasks_last_status,
+                    task.lastStatusCode?.toString() ?: "—",
+                    task.lastDurationMs?.let { "$it ms" } ?: "—"))
                 if (task.lastError.isNotBlank()) Text(task.lastError, color = MaterialTheme.colorScheme.error)
                 Actions {
                     val running = task.status == ReplayTaskStatus.RUNNING
                     if (running || task.status == ReplayTaskStatus.PAUSED) {
                         TextButton(onClick = { if (running) manager.pause(task.id) else manager.resume(task.id) }) {
-                            Text(if (running) "暂停" else "继续")
+                            Text(stringResource(if (running) R.string.action_pause else R.string.action_resume))
                         }
-                        TextButton(onClick = { manager.cancel(task.id) }) { Text("取消") }
+                        TextButton(onClick = { manager.cancel(task.id) }) { Text(stringResource(R.string.action_cancel)) }
                     }
-                    TextButton(onClick = { manager.remove(task.id) }) { Text("删除") }
+                    TextButton(onClick = { manager.remove(task.id) }) { Text(stringResource(R.string.action_delete)) }
                 }
             }
         }
@@ -309,18 +328,18 @@ internal fun TextDiffTool(onBack: () -> Unit) {
     var b by remember { mutableStateOf("") }
     var onlyChanges by remember { mutableStateOf(false) }
     val job = toolJob<DiffResult>(a, b)
-    ToolPage("文本 Diff", onBack) {
-        item { ToolField("原文 A", a, { a = it }, 4) }
-        item { ToolField("对比文本 B", b, { b = it }, 4) }
+    ToolPage(stringResource(R.string.tool_diff), onBack) {
+        item { ToolField(stringResource(R.string.diff_tool_a), a, { a = it }, 4) }
+        item { ToolField(stringResource(R.string.diff_tool_b), b, { b = it }, 4) }
         item {
             Actions {
-                Button(onClick = { job.run { TextDiff.diffLines(a, b) } }, enabled = !job.busy) { Text("对比") }
-                TextButton(onClick = { val original = a; a = b; b = original }) { Text("交换") }
-                TextButton(onClick = { a = ""; b = ""; job.clear() }, enabled = !job.busy) { Text("清空") }
+                Button(onClick = { job.run { TextDiff.diffLines(a, b) } }, enabled = !job.busy) { Text(stringResource(R.string.action_compare)) }
+                TextButton(onClick = { val original = a; a = b; b = original }) { Text(stringResource(R.string.action_swap)) }
+                TextButton(onClick = { a = ""; b = ""; job.clear() }, enabled = !job.busy) { Text(stringResource(R.string.action_clear)) }
             }
         }
         item {
-            FilterChip(onlyChanges, { onlyChanges = !onlyChanges }, label = { Text("仅看差异") })
+            FilterChip(onlyChanges, { onlyChanges = !onlyChanges }, label = { Text(stringResource(R.string.diff_only_changes)) })
         }
         item { JobFeedback(job.busy, job.result?.exceptionOrNull()) }
         job.result?.getOrNull()?.let { result -> item { DiffLinesView(result, onlyChanges) } }
@@ -338,40 +357,42 @@ internal fun AesManualTool(onBack: () -> Unit) {
     var prefix by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     val job = toolJob<String>(input, mode, keyText, keyEncoding, iv, ivEncoding, encoding, prefix)
-    ToolPage("AES 加解密", onBack) {
-        item { Choice("模式", mode, AesMode.entries, AesMode::label) { mode = it } }
-        item { ToolField("密钥 Key", keyText, { keyText = it }) }
-        item { Choice("密钥编码", keyEncoding, CryptoEncoding.entries, CryptoEncoding::label) { keyEncoding = it } }
+    ToolPage(stringResource(R.string.tool_aes), onBack) {
+        item { Choice(stringResource(R.string.aes_mode_label), mode, AesMode.entries, { it.label }) { mode = it } }
+        item { ToolField(stringResource(R.string.crypto_key), keyText, { keyText = it }) }
+        item { Choice(stringResource(R.string.crypto_key_enc), keyEncoding, CryptoEncoding.entries, { it.displayLabel() }) { keyEncoding = it } }
         if (mode.needsIv) {
-            item { ToolField("初始向量 IV", iv, { iv = it }) }
-            item { Choice("IV 编码", ivEncoding, CryptoEncoding.entries, CryptoEncoding::label) { ivEncoding = it } }
+            item { ToolField(stringResource(R.string.aes_iv_label), iv, { iv = it }) }
+            item { Choice(stringResource(R.string.crypto_iv_enc), ivEncoding, CryptoEncoding.entries, { it.displayLabel() }) { ivEncoding = it } }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("密文前缀含 IV（解密）", Modifier.weight(1f))
+                    Text(stringResource(R.string.aes_iv_prefix_dec), Modifier.weight(1f))
                     Switch(prefix, { prefix = it })
                 }
             }
         }
         item {
-            Choice("密文编码", encoding, listOf(CryptoEncoding.BASE64, CryptoEncoding.HEX),
-                CryptoEncoding::label) { encoding = it }
+            Choice(stringResource(R.string.aes_cipher_enc), encoding, listOf(CryptoEncoding.BASE64, CryptoEncoding.HEX),
+                { it.displayLabel() }) { encoding = it }
         }
-        item { ToolField("输入内容", input, { input = it }, 4) }
+        item { ToolField(stringResource(R.string.common_input), input, { input = it }, 4) }
         item {
             Actions {
                 Button(onClick = {
                     job.run { ToolboxEngine.aesEncrypt(input, mode, keyText, keyEncoding, iv, ivEncoding, encoding).getOrThrow() }
-                }, enabled = !job.busy) { Text("加密") }
+                }, enabled = !job.busy) { Text(stringResource(R.string.aes_encrypt)) }
                 FilledTonalButton(onClick = {
                     job.run {
                         ToolboxEngine.aesDecrypt(input, mode, keyText, keyEncoding, iv, ivEncoding,
                             encoding, mode.needsIv && prefix).getOrThrow()
                     }
-                }, enabled = !job.busy) { Text("解密") }
+                }, enabled = !job.busy) { Text(stringResource(R.string.aes_decrypt)) }
             }
         }
         item { JobFeedback(job.busy, job.result?.exceptionOrNull()) }
-        job.result?.getOrNull()?.let { value -> item { OutputCard("结果", value, "结果作输入") { input = value } } }
+        job.result?.getOrNull()?.let { value ->
+            item { OutputCard(stringResource(R.string.common_result), value, stringResource(R.string.aes_use_as_input)) { input = value } }
+        }
     }
 }
 
@@ -382,19 +403,21 @@ internal fun HashTool(onBack: () -> Unit) {
     var hmacKey by remember { mutableStateOf("") }
     var uppercase by remember { mutableStateOf(false) }
     val job = toolJob<String>(input, algorithm, hmacKey)
-    ToolPage("Hash / HMAC", onBack) {
-        item { Choice("算法", algorithm, HashAlgorithm.entries, HashAlgorithm::label) { algorithm = it } }
-        if (algorithm == HashAlgorithm.HMAC_SHA256) item { ToolField("HMAC 密钥", hmacKey, { hmacKey = it }) }
-        item { ToolField("输入内容", input, { input = it }, 4) }
+    ToolPage(stringResource(R.string.tool_hash), onBack) {
+        item { Choice(stringResource(R.string.hash_alg), algorithm, HashAlgorithm.entries, { it.label }) { algorithm = it } }
+        if (algorithm == HashAlgorithm.HMAC_SHA256) item { ToolField(stringResource(R.string.hash_hmac_key), hmacKey, { hmacKey = it }) }
+        item { ToolField(stringResource(R.string.common_input), input, { input = it }, 4) }
         item {
             Actions {
                 Button(onClick = { job.run { ToolboxEngine.digest(input, algorithm, hmacKey).getOrThrow() } },
-                    enabled = !job.busy) { Text("计算") }
-                FilterChip(uppercase, { uppercase = !uppercase }, label = { Text("大写输出") })
+                    enabled = !job.busy) { Text(stringResource(R.string.hash_compute)) }
+                FilterChip(uppercase, { uppercase = !uppercase }, label = { Text(stringResource(R.string.hash_uppercase)) })
             }
         }
         item { JobFeedback(job.busy, job.result?.exceptionOrNull()) }
-        job.result?.getOrNull()?.let { value -> item { OutputCard("摘要", if (uppercase) value.uppercase() else value) } }
+        job.result?.getOrNull()?.let { value ->
+            item { OutputCard(stringResource(R.string.hash_digest), if (uppercase) value.uppercase() else value) }
+        }
     }
 }
 
@@ -404,14 +427,14 @@ internal fun JwtTool(onBack: () -> Unit) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val decoded = remember(input) { input.takeIf { it.isNotBlank() }?.let { ToolboxEngine.decodeJwt(it) } }
-    ToolPage("JWT 解码", onBack) {
+    ToolPage(stringResource(R.string.tool_jwt), onBack) {
         item { ToolField("Token", input, { input = it }, 3) }
         item {
             Actions {
                 TextButton(onClick = { scope.launch {
                     clipboard.getClipEntry()?.clipData?.getItemAt(0)?.text?.let { input = it.toString() }
-                } }) { Text("粘贴") }
-                TextButton(onClick = { input = "" }) { Text("清空") }
+                } }) { Text(stringResource(R.string.action_paste)) }
+                TextButton(onClick = { input = "" }) { Text(stringResource(R.string.action_clear)) }
             }
         }
         decoded?.exceptionOrNull()?.let { item { JobFeedback(false, it) } }
@@ -419,14 +442,14 @@ internal fun JwtTool(onBack: () -> Unit) {
             item {
                 ToolCard {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SmallLabel("有效期")
+                        SmallLabel(stringResource(R.string.jwt_validity))
                         when (jwt.expired) {
-                            true -> Tag("已过期", TagTone.Warning)
-                            false -> Tag("有效", TagTone.Success)
-                            null -> Tag("无 exp")
+                            true -> Tag(stringResource(R.string.jwt_expired), TagTone.Warning)
+                            false -> Tag(stringResource(R.string.jwt_valid), TagTone.Success)
+                            null -> Tag(stringResource(R.string.jwt_no_exp))
                         }
                     }
-                    SmallLabel("签名未验证")
+                    SmallLabel(stringResource(R.string.jwt_sig_unverified))
                     Text("iat  ${jwt.issuedAt ?: "—"}", fontFamily = Mono)
                     Text("exp  ${jwt.expiresAt ?: "—"}", fontFamily = Mono)
                 }
@@ -449,13 +472,15 @@ private fun CurrentTimestamp() {
     }
     ToolCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("当前时间戳", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = { now = System.currentTimeMillis() }) { Text("刷新") }
+            Text(stringResource(R.string.time_current), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = { now = System.currentTimeMillis() }) { Text(stringResource(R.string.action_refresh)) }
         }
-        listOf("秒" to now / 1000, "毫秒" to now).forEach { (unit, value) ->
+        val secUnit = stringResource(R.string.time_sec)
+        val msUnit = stringResource(R.string.time_ms)
+        listOf(secUnit to now / 1000, msUnit to now).forEach { (unit, value) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("$value $unit", Modifier.weight(1f), fontFamily = Mono)
-                CopyValue("${unit}时间戳", value.toString())
+                CopyValue(stringResource(R.string.time_copy_label, unit), value.toString())
             }
         }
     }
@@ -467,19 +492,19 @@ internal fun TimestampTool(onBack: () -> Unit) {
     var date by remember { mutableStateOf("") }
     val dateResult = remember(epoch) { epoch.takeIf { it.isNotBlank() }?.let(ToolboxEngine::timestampToDate) }
     val epochResult = remember(date) { date.takeIf { it.isNotBlank() }?.let(ToolboxEngine::dateToTimestamp) }
-    ToolPage("时间戳转换", onBack) {
+    ToolPage(stringResource(R.string.tool_time), onBack) {
         item { CurrentTimestamp() }
-        item { ToolField("时间戳（秒或毫秒）", epoch, { epoch = it }) }
+        item { ToolField(stringResource(R.string.time_input_epoch), epoch, { epoch = it }) }
         dateResult?.let { result -> item {
-            result.getOrNull()?.let { OutputCard("本地时间 / UTC", it) }
+            result.getOrNull()?.let { OutputCard(stringResource(R.string.time_local_utc), it) }
             JobFeedback(false, result.exceptionOrNull())
         } }
-        item { ToolField("日期时间", date, { date = it }, hint = "2026-01-01 12:00:00") }
+        item { ToolField(stringResource(R.string.time_input_date), date, { date = it }, hint = "2026-01-01 12:00:00") }
         epochResult?.let { result -> item {
             result.getOrNull()?.let { (seconds, millis) ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutputCard("秒", seconds.toString())
-                    OutputCard("毫秒", millis.toString())
+                    OutputCard(stringResource(R.string.time_sec_label), seconds.toString())
+                    OutputCard(stringResource(R.string.time_ms_label), millis.toString())
                 }
             }
             JobFeedback(false, result.exceptionOrNull())
@@ -496,33 +521,38 @@ internal fun RegexTesterTool(onBack: () -> Unit) {
     var multiline by remember { mutableStateOf(false) }
     var dotAll by remember { mutableStateOf(false) }
     val job = toolJob<RegexTestResult>(pattern, input, replacement, ignoreCase, multiline, dotAll)
-    ToolPage("正则测试", onBack) {
-        item { ToolField("正则表达式", pattern, { pattern = it }) }
+    ToolPage(stringResource(R.string.tool_regex), onBack) {
+        item { ToolField(stringResource(R.string.regex_pattern), pattern, { pattern = it }) }
         item {
             Actions {
-                FilterChip(ignoreCase, { ignoreCase = !ignoreCase }, label = { Text("忽略大小写") })
-                FilterChip(multiline, { multiline = !multiline }, label = { Text("多行") })
-                FilterChip(dotAll, { dotAll = !dotAll }, label = { Text("单行 DotAll") })
+                FilterChip(ignoreCase, { ignoreCase = !ignoreCase }, label = { Text(stringResource(R.string.regex_ignore_case)) })
+                FilterChip(multiline, { multiline = !multiline }, label = { Text(stringResource(R.string.regex_multiline)) })
+                FilterChip(dotAll, { dotAll = !dotAll }, label = { Text(stringResource(R.string.regex_dotall)) })
             }
         }
-        item { ToolField("测试文本", input, { input = it }, 4) }
-        item { ToolField("替换文本（可选）", replacement, { replacement = it }, 2) }
+        item { ToolField(stringResource(R.string.regex_test_text), input, { input = it }, 4) }
+        item { ToolField(stringResource(R.string.regex_replace_opt), replacement, { replacement = it }, 2) }
         item {
             Button(onClick = { job.run {
                 ToolboxEngine.testRegex(pattern, input, ignoreCase, multiline, dotAll,
                     replacement.takeIf { it.isNotEmpty() }).getOrThrow()
-            } }, enabled = !job.busy) { Text("测试匹配") }
+            } }, enabled = !job.busy) { Text(stringResource(R.string.regex_test_btn)) }
         }
         item { JobFeedback(job.busy, job.result?.exceptionOrNull()) }
         job.result?.getOrNull()?.let { result ->
-            item { Text("匹配 ${result.matches.size} 项" + if (result.matches.size == 500) "（最多处理 500 项）" else "") }
-            result.replaced?.let { item { OutputCard("替换预览", it) } }
+            item {
+                Text(stringResource(
+                    if (result.matches.size == 500) R.string.regex_match_count_cap else R.string.regex_match_count,
+                    result.matches.size,
+                ))
+            }
+            result.replaced?.let { item { OutputCard(stringResource(R.string.regex_replace_preview), it) } }
             items(result.matches) { match ->
                 ToolCard {
                     SmallLabel("#${match.index + 1} · [${match.range.first}, ${match.range.last + 1})")
-                    SelectionContainer { Text(match.value.ifEmpty { "（空匹配）" }, fontFamily = Mono) }
+                    SelectionContainer { Text(match.value.ifEmpty { stringResource(R.string.regex_empty_match) }, fontFamily = Mono) }
                     match.groups.forEachIndexed { i, group ->
-                        SelectionContainer { Text("分组 ${i + 1} · $group", fontFamily = Mono) }
+                        SelectionContainer { Text(stringResource(R.string.regex_group_row, i + 1, group), fontFamily = Mono) }
                     }
                 }
             }
@@ -534,20 +564,22 @@ internal fun RegexTesterTool(onBack: () -> Unit) {
 internal fun UnicodeTool(onBack: () -> Unit) {
     var input by remember { mutableStateOf("") }
     val job = toolJob<String>(input)
-    ToolPage("Unicode 转义", onBack) {
-        item { ToolField("输入内容", input, { input = it }, 4) }
+    ToolPage(stringResource(R.string.tool_unicode), onBack) {
+        item { ToolField(stringResource(R.string.common_input), input, { input = it }, 4) }
         item {
             Actions {
                 Button(onClick = { job.run { ToolboxEngine.unicodeEscape(input) } }, enabled = !job.busy) {
-                    Text("编码为 \\uXXXX")
+                    Text(stringResource(R.string.unicode_escape))
                 }
                 FilledTonalButton(onClick = { job.run { ToolboxEngine.unicodeUnescape(input) } }, enabled = !job.busy) {
-                    Text("解码为原文")
+                    Text(stringResource(R.string.unicode_unescape))
                 }
             }
         }
         item { JobFeedback(job.busy, job.result?.exceptionOrNull()) }
-        job.result?.getOrNull()?.let { output -> item { OutputCard("结果", output, "用作输入") { input = output } } }
+        job.result?.getOrNull()?.let { output ->
+            item { OutputCard(stringResource(R.string.common_result), output, stringResource(R.string.tool_use_as_input)) { input = output } }
+        }
     }
 }
 
@@ -557,12 +589,12 @@ internal fun QrGeneratorTool(onBack: () -> Unit) {
     val bytes = remember(input) { input.toByteArray(Charsets.UTF_8).size }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    ToolPage("二维码生成", onBack) {
+    ToolPage(stringResource(R.string.tool_qr), onBack) {
         item {
             ToolCard {
-                ToolField("文本或网址", input, { input = it }, lines = 3)
+                ToolField(stringResource(R.string.qr_input), input, { input = it }, lines = 3)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SmallLabel("${bytes}/213 字节", Modifier.weight(1f))
+                    SmallLabel(stringResource(R.string.common_bytes_over_limit, bytes, 213), Modifier.weight(1f))
                     TextButton(onClick = {
                         scope.launch {
                             val data = clipboard.getClipEntry()?.clipData
@@ -570,8 +602,8 @@ internal fun QrGeneratorTool(onBack: () -> Unit) {
                                 data.getItemAt(0).text?.let { input = it.toString() }
                             }
                         }
-                    }) { Text("粘贴") }
-                    TextButton(onClick = { input = "" }, enabled = input.isNotEmpty()) { Text("清空") }
+                    }) { Text(stringResource(R.string.action_paste)) }
+                    TextButton(onClick = { input = "" }, enabled = input.isNotEmpty()) { Text(stringResource(R.string.action_clear)) }
                 }
             }
         }

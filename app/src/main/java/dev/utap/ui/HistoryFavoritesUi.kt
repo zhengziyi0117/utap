@@ -19,11 +19,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.utap.R
 import dev.utap.data.CaptureSessionMeta
 import dev.utap.data.FavoriteItem
 import dev.utap.data.HighlightColor
@@ -103,16 +105,17 @@ private fun LibraryEditDialog(
     AlertDialog(onDismissRequest = onClose, title = { Text(title) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("名称") }, placeholder = { if (autoName) Text("留空使用当前时间") })
+                label = { Text(stringResource(R.string.common_name)) },
+                placeholder = { if (autoName) Text(stringResource(R.string.history_name_hint_auto)) })
             if (initialNote != null) OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(),
-                label = { Text("备注") }, minLines = 2, maxLines = 4)
+                label = { Text(stringResource(R.string.common_note)) }, minLines = 2, maxLines = 4)
         }
     }, confirmButton = {
         TextButton(enabled = autoName || name.isNotBlank(), onClick = {
             onSave(name.trim(), note)
             onClose()
-        }) { Text("保存") }
-    }, dismissButton = { TextButton(onClick = onClose) { Text("取消") } })
+        }) { Text(stringResource(R.string.action_save)) }
+    }, dismissButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.action_cancel)) } })
 }
 
 @Composable
@@ -132,46 +135,46 @@ fun HistorySheet(
 ) {
     var saving by rememberSaveable { mutableStateOf(false) }
     var renameId by rememberSaveable { mutableStateOf<String?>(null) }
-    LibrarySheet("历史会话", onClose, actions = {
-        FilledTonalButton(onClick = { saving = true }, enabled = canSaveCurrent) { Text("保存当前") }
-        OutlinedButton(onClick = onImportHar) { Text("导入") }
+    LibrarySheet(stringResource(R.string.history_title), onClose, actions = {
+        FilledTonalButton(onClick = { saving = true }, enabled = canSaveCurrent) { Text(stringResource(R.string.history_save_current)) }
+        OutlinedButton(onClick = onImportHar) { Text(stringResource(R.string.action_import)) }
     }) {
         item {
             Column {
-                SmallLabel("自动保留策略")
+                SmallLabel(stringResource(R.string.history_retention_label))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     HistoryRetention.entries.forEach { choice ->
-                        FilterChip(choice == retention, { onSelectRetention(choice) }, { Text(choice.label) })
+                        FilterChip(choice == retention, { onSelectRetention(choice) }, { Text(stringResource(choice.labelRes())) })
                     }
                 }
             }
         }
         if (sessions.isEmpty()) item {
-            EmptyState(Icons.Outlined.History, "暂无历史会话", "保存当前会话或导入 HAR 文件")
+            EmptyState(Icons.Outlined.History, stringResource(R.string.history_empty_title), stringResource(R.string.history_empty_desc))
         }
         items(sessions, key = { it.id }) { session ->
-            LibraryCard("会话操作", { onOpenSession(session) }, menu = { dismiss ->
-                ActionMenuItem("重命名", Icons.Outlined.Edit, dismiss) { renameId = session.id }
-                ActionMenuItem("导出 HAR", Icons.Outlined.Upload, dismiss) { onExportSessionHar(session) }
-                ActionMenuItem("删除", Icons.Outlined.Delete, dismiss) { onDeleteSession(session) }
+            LibraryCard(stringResource(R.string.history_actions), { onOpenSession(session) }, menu = { dismiss ->
+                ActionMenuItem(stringResource(R.string.action_rename), Icons.Outlined.Edit, dismiss) { renameId = session.id }
+                ActionMenuItem(stringResource(R.string.history_export_har), Icons.Outlined.Upload, dismiss) { onExportSessionHar(session) }
+                ActionMenuItem(stringResource(R.string.action_delete), Icons.Outlined.Delete, dismiss) { onDeleteSession(session) }
             }) {
                 Text(session.name, style = MaterialTheme.typography.titleMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                SmallLabel("${displayDate(session.updatedAtMs)} · ${session.packetCount} 条 · ${formatBytes(session.totalBytes)}")
+                SmallLabel(stringResource(R.string.history_meta_row, displayDate(session.updatedAtMs), session.packetCount, formatBytes(session.totalBytes)))
                 if (session.targetLabel.isNotBlank()) SmallLabel(session.targetLabel, maxLines = 1)
                 if (session.autoSaved || session.id == activeSessionId) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (session.autoSaved) Tag("自动")
-                    if (session.id == activeSessionId) Tag("查看中", TagTone.Primary)
+                    if (session.autoSaved) Tag(stringResource(R.string.history_auto_tag))
+                    if (session.id == activeSessionId) Tag(stringResource(R.string.history_viewing_tag), TagTone.Primary)
                 }
             }
         }
     }
-    if (saving && canSaveCurrent) LibraryEditDialog("保存当前会话", "", { saving = false }, autoName = true) { name, _ ->
+    if (saving && canSaveCurrent) LibraryEditDialog(stringResource(R.string.history_save_dialog_title), "", { saving = false }, autoName = true) { name, _ ->
         onSaveCurrent(name)
     }
     sessions.find { it.id == renameId }?.let { session ->
         key(session.id) {
-            LibraryEditDialog("重命名", session.name, { renameId = null }) { name, _ -> onRenameSession(session, name) }
+            LibraryEditDialog(stringResource(R.string.action_rename), session.name, { renameId = null }) { name, _ -> onRenameSession(session, name) }
         }
     }
 }
@@ -197,34 +200,34 @@ fun FavoritesSheet(
             }
         }
     }
-    LibrarySheet("收藏夹", onClose, actions = {
+    LibrarySheet(stringResource(R.string.favorites_title), onClose, actions = {
         Badge { Text(favorites.size.toString()) }
-        IconButton(onClick = onImportJson) { Icon(Icons.Outlined.Download, "导入收藏") }
-        IconButton(onClick = onExportJson) { Icon(Icons.Outlined.Upload, "导出收藏") }
+        IconButton(onClick = onImportJson) { Icon(Icons.Outlined.Download, stringResource(R.string.favorites_import)) }
+        IconButton(onClick = onExportJson) { Icon(Icons.Outlined.Upload, stringResource(R.string.favorites_export)) }
     }) {
         item {
             OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("搜索收藏") }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                label = { Text(stringResource(R.string.favorites_search)) }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
         }
         if (matches.isEmpty()) item {
-            if (favorites.isEmpty()) EmptyState(Icons.Outlined.StarOutline, "暂无收藏", "在请求详情中点星标即可收藏")
-            else EmptyState(Icons.Outlined.Search, "没有匹配的收藏", "试试其他名称、备注、域名、路径或方法")
+            if (favorites.isEmpty()) EmptyState(Icons.Outlined.StarOutline, stringResource(R.string.favorites_empty_title), stringResource(R.string.favorites_empty_desc))
+            else EmptyState(Icons.Outlined.Search, stringResource(R.string.favorites_no_match_title), stringResource(R.string.favorites_no_match_desc))
         }
         items(matches, key = { it.id }) { item ->
-            LibraryCard("收藏操作", { onInspect(item) }, menu = { dismiss ->
-                ActionMenuItem("编辑名称与备注", Icons.Outlined.Edit, dismiss) { editId = item.id }
-                ActionMenuItem("编辑重发", Icons.Outlined.Replay, dismiss) { onReplay(item) }
-                ActionMenuItem("删除", Icons.Outlined.Delete, dismiss) { onDelete(item) }
+            LibraryCard(stringResource(R.string.favorites_actions), { onInspect(item) }, menu = { dismiss ->
+                ActionMenuItem(stringResource(R.string.favorites_edit_meta), Icons.Outlined.Edit, dismiss) { editId = item.id }
+                ActionMenuItem(stringResource(R.string.packet_edit_replay), Icons.Outlined.Replay, dismiss) { onReplay(item) }
+                ActionMenuItem(stringResource(R.string.action_delete), Icons.Outlined.Delete, dismiss) { onDelete(item) }
             }) {
                 val packet = item.packet
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Tag(packet.method, methodColor(packet.method))
-                    Tag(packet.status?.toString() ?: "无状态码", statusColor(packet.status))
+                    Tag(packet.status?.toString() ?: stringResource(R.string.favorites_no_status), statusColor(packet.status))
                 }
                 Text(item.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (item.note.isNotBlank()) Text(item.note, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(packet.host + packet.path, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                Text(displayHost(packet.host) + displayPath(packet.path), style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 SmallLabel(displayDate(item.savedAtMs))
             }
@@ -232,7 +235,7 @@ fun FavoritesSheet(
     }
     favorites.find { it.id == editId }?.let { item ->
         key(item.id) {
-            LibraryEditDialog("编辑名称与备注", item.name, { editId = null }, item.note) { name, note ->
+            LibraryEditDialog(stringResource(R.string.favorites_edit_meta), item.name, { editId = null }, item.note) { name, note ->
                 onEditMeta(item, name, note)
             }
         }
@@ -254,15 +257,15 @@ fun HighlightRulesSheet(
     val invalid = remember(keyword, isRegex, caseSensitive) {
         isRegex && compileSearchRegex(keyword, caseSensitive).isFailure
     }
-    LibrarySheet("高亮与已读", onClose) {
+    LibrarySheet(stringResource(R.string.highlight_title), onClose) {
         item {
             Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
                 Row(Modifier.fillMaxWidth().toggleable(autoMarkRead, role = Role.Switch, onValueChange = onToggleAutoMarkRead)
                     .padding(14.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text("查看后自动标记已读", style = MaterialTheme.typography.titleSmall)
-                        SmallLabel("已查看的请求在列表中轻微变灰")
+                        Text(stringResource(R.string.settings_auto_mark_read), style = MaterialTheme.typography.titleSmall)
+                        SmallLabel(stringResource(R.string.highlight_auto_read_desc))
                     }
                     Switch(autoMarkRead, onCheckedChange = null)
                 }
@@ -272,13 +275,14 @@ fun HighlightRulesSheet(
             Card {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(keyword, { keyword = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("关键词") }, isError = invalid,
-                        supportingText = if (invalid) ({ Text("正则表达式格式无效") }) else null)
+                        label = { Text(stringResource(R.string.highlight_keyword)) }, isError = invalid,
+                        supportingText = if (invalid) ({ Text(stringResource(R.string.common_invalid_regex)) }) else null)
                     Row(Modifier.selectableGroup()) {
                         HighlightColor.entries.forEach { choice ->
                             val stripe = highlightStripeAndTint(choice).first
+                            val desc = stringResource(choice.labelRes())
                             Box(Modifier.size(48.dp).selectable(color == choice, role = Role.RadioButton,
-                                onClick = { color = choice }).semantics { contentDescription = choice.label },
+                                onClick = { color = choice }).semantics { contentDescription = desc },
                                 contentAlignment = Alignment.Center) {
                                 Box(Modifier.size(28.dp).background(stripe, CircleShape), contentAlignment = Alignment.Center) {
                                     if (choice == color) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = Color.White)
@@ -287,37 +291,40 @@ fun HighlightRulesSheet(
                         }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(isRegex, { isRegex = !isRegex }, { Text("正则") })
-                        FilterChip(caseSensitive, { caseSensitive = !caseSensitive }, { Text("区分大小写") })
+                        FilterChip(isRegex, { isRegex = !isRegex }, { Text(stringResource(R.string.common_regex)) })
+                        FilterChip(caseSensitive, { caseSensitive = !caseSensitive }, { Text(stringResource(R.string.common_case_sensitive)) })
                     }
                     Button(onClick = {
                         val rule = HighlightRule(UUID.randomUUID().toString(), keyword, color, isRegex, caseSensitive)
                         onSaveRules(rules + rule)
                         keyword = ""
                     }, enabled = keyword.isNotBlank() && !invalid, modifier = Modifier.align(Alignment.End)) {
-                        Text("添加规则")
+                        Text(stringResource(R.string.highlight_add_rule))
                     }
                 }
             }
         }
         items(rules, key = { it.id }) { rule ->
+            val colorDesc = stringResource(rule.color.labelRes())
+            val enableDesc = stringResource(R.string.common_enabled_rule, rule.keyword)
+            val deleteDesc = stringResource(R.string.common_delete_rule, rule.keyword)
             Card {
                 Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(12.dp).background(highlightStripeAndTint(rule.color).first, CircleShape)
-                        .semantics { contentDescription = rule.color.label })
+                        .semantics { contentDescription = colorDesc })
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(rule.keyword, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (rule.isRegex || rule.caseSensitive) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (rule.isRegex) Tag("正则")
-                            if (rule.caseSensitive) Tag("大小写")
+                            if (rule.isRegex) Tag(stringResource(R.string.common_regex))
+                            if (rule.caseSensitive) Tag(stringResource(R.string.highlight_tag_case))
                         }
                     }
                     Switch(rule.enabled, onCheckedChange = { enabled ->
                         onSaveRules(rules.map { if (it.id == rule.id) it.copy(enabled = enabled) else it })
-                    }, modifier = Modifier.semantics { contentDescription = "启用规则 ${rule.keyword}" })
+                    }, modifier = Modifier.semantics { contentDescription = enableDesc })
                     IconButton(onClick = { onSaveRules(rules.filterNot { it.id == rule.id }) }) {
-                        Icon(Icons.Outlined.Delete, "删除规则 ${rule.keyword}")
+                        Icon(Icons.Outlined.Delete, deleteDesc)
                     }
                 }
             }

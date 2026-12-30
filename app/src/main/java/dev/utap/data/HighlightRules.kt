@@ -4,8 +4,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.regex.PatternSyntaxException
 
-enum class HighlightColor(val label: String) {
-    RED("红色"), AMBER("琥珀"), BLUE("蓝色"), GREEN("绿色"), GRAY("灰色")
+enum class HighlightColor {
+    RED, AMBER, BLUE, GREEN, GRAY;
+
+    val label: String get() = when (this) {
+        RED -> AppI18n.pick("Red", "红色", "紅色", "赤")
+        AMBER -> AppI18n.pick("Amber", "琥珀", "琥珀", "琥珀")
+        BLUE -> AppI18n.pick("Blue", "蓝色", "藍色", "青")
+        GREEN -> AppI18n.pick("Green", "绿色", "綠色", "緑")
+        GRAY -> AppI18n.pick("Gray", "灰色", "灰色", "グレー")
+    }
 }
 
 internal fun compileSearchRegex(pattern: String, caseSensitive: Boolean): Result<Regex> = try {

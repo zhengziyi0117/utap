@@ -163,7 +163,7 @@ public final class Http2HeaderDecoder {
 
         void add(ByteString name, ByteString value) throws IOException {
             byteCount += 32L + name.size() + value.size();
-            if (byteCount > 4 * 1024 * 1024) throw new IOException("HPACK 解压后的头列表超过 4 MB");
+            if (byteCount > 4 * 1024 * 1024) throw new IOException(AppI18n.http2HeaderTooLarge());
             String key = name.utf8();
             StringBuilder group = values.get(key);
             if (group == null) {

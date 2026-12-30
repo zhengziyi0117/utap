@@ -1,0 +1,12 @@
+<resources>
+    <string name="filter_ui_requests">リクエストを絞り込む</string>
+    <string name="filter_ui_more">その他の条件</string>
+    <string name="filter_ui_common">よく使う形式</string>
+    <string name="filter_ui_structured">構造化データ</string>
+    <string name="filter_ui_other">その他</string>
+    <string name="filter_ui_back">絞り込みに戻る</string>
+    <string name="filter_ui_results">%1$d 件の結果を表示</string>
+    <string name="filter_ui_unknown_tls">未識別の TLS</string>
+    <string name="filter_ui_http3_absent">このセッションに HTTP/3 の記録はありません</string>
+    <string name="filter_ui_http3_import">リアルタイム取得は未対応です。インポートした記録のみ絞り込めます。</string>
+</resources>
