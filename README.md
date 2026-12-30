@@ -1,134 +1,137 @@
+<div align="center">
+
 # uTap
+
+**Certificate-free, VPN-free Android root eBPF inspector for TLS, HTTP/2, HTTP/1.1, gRPC & WebSocket.**
 
 <p>
   <a href="https://github.com/zhengziyi0117/utap/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/zhengziyi0117/utap/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/zhengziyi0117/utap/releases"><img alt="Release" src="https://img.shields.io/github/v/release/zhengziyi0117/utap?label=release"></a>
-  <img alt="Android 9+ arm64 Root" src="https://img.shields.io/badge/Android-9%2B%20%C2%B7%20arm64%20%C2%B7%20Root-2463D4">
+  <img alt="Platform" src="https://img.shields.io/badge/Android-9%2B%20%C2%B7%20arm64%20%C2%B7%20Root-2463D4">
+  <img alt="APK Size" src="https://img.shields.io/badge/APK-~14.6%20MB-4E6B8A">
   <img alt="Languages" src="https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%E4%B8%AD%20%7C%20%E7%B9%81%E4%B8%AD%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E-1E7F5C">
 </p>
 
-<p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
+<p>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="https://zhengziyi0117.github.io/utap/">Website</a> ·
+  <a href="https://github.com/zhengziyi0117/utap/releases/latest">Latest Release</a>
+</p>
 
-**uTap** (*uprobe + Tap*) is a native Android root eBPF TLS/HTTP/WebSocket packet inspector.
-
-It captures plaintext application traffic directly at TLS library boundaries—without installing system CA certificates, occupying the Android VPN slot, or injecting instrumentation libraries into target processes—while providing a Material 3 mobile inspection interface and a local desktop Web Inspector.
-
-> Project page: [https://zhengziyi0117.github.io/utap/](https://zhengziyi0117.github.io/utap/)
-
----
-
-## Overview
-
-Debugging modern Android network traffic typically runs into friction across existing approaches:
-
-| Approach | CA Certificate Required | Uses VPN Slot | Process Injection | Mobile & Desktop UX |
-| --- | :---: | :---: | :---: | --- |
-| Proxy / VPN tools (Charles, Reqable, PCAPdroid) | Yes (blocked by SSL Pinning / mTLS) | Yes (conflicts with VPN apps) | No | Rich UI |
-| Dynamic instrumentation (Frida) | No | No | Yes (prone to anti-tamper detection) | CLI-centric |
-| Standalone eBPF CLI (eCapture CLI) | No | No | No | CLI only |
-| **uTap** | **No** | **No** | **No** | **Native Android UI + Desktop Web Inspector** |
-
-**uTap** pairs kernel-space eBPF uprobe capture with a native Kotlin / Jetpack Compose workflow: pick a target app, tap **Start**, and inspect reconstructed HTTP/2, HTTP/1.1, gRPC, and WebSocket traffic locally on your device or on a desktop browser.
+</div>
 
 ---
 
-## Key Features
+## Why uTap?
 
-### Certificate-Free eBPF Capture Engine
-- **Broad TLS Library Discovery**: Combines eCapture system TLS probes with a custom static `arm64` APK uprobe adapter (`native/apk-uprobes`) that attaches in-place to uncompressed `.so` binaries inside APKs, versioned shared libraries (`.so.<ver>`), dynamic/symbol tables (`.dynsym` + `.symtab`), and dynamically mapped libraries in `/proc/<pid>/maps`.
-- **ARM64 & Non-CO-RE Kernel Compatibility**: Runs on Android devices without `/sys/kernel/btf/vmlinux` (verified on Linux 5.10+ with KernelSU / Magisk / APatch). Automatically handles ARM64 tagged user pointers (Scudo TBI `0xb4...` and PAC high bits) with fallback untagging in eBPF so `SSL_write` / `SSL_read` / SNI reads remain reliable across modern Android releases.
-- **UID-Scoped Target Isolation & Cold Relaunch**: Resolves real application identities (icon, label, package name, UID) via `PackageManager` with a root package-list fallback on restricted ROMs. Supports automatic or one-tap cold relaunch of the target app once probes attach so HTTP/2 connections start with complete HPACK state.
-- **Peer & Hostname Resolution**: Resolves hostnames through an explicit fallback chain (`:authority`/`Host` → TLS SNI → socket FD / peer `IP:port` via `uprobe/fd` → unknown target) without fabricating hostnames or paths.
+| Approach | CA Cert | VPN Slot | Process Injection | SSL Pinning / mTLS | Experience |
+| --- | :---: | :---: | :---: | :---: | --- |
+| Proxy / VPN *(Charles, Reqable, PCAPdroid)* | Required | Occupied | None | Frequently blocked | Mobile / Desktop GUI |
+| Dynamic Hooking *(Frida)* | None | Free | Required | Bypasses | CLI-centric, anti-tamper risk |
+| eBPF CLI *(eCapture)* | None | Free | None | Bypasses | Command-line only |
+| **uTap** | **None** | **Free** | **None** | **Bypasses** | **Native Material 3 UI + Web Inspector** |
 
-### Protocol Reconstruction & Payload Inspection
-- **HTTP/2 & HTTP/1.1 Reassembly**: Isolates connections by `(PID, SSL*, generation)` and maintains per-connection, per-direction HPACK dynamic tables, stream correlation, cross-direction HTTP/2 recovery, preface/frame resynchronization, chunked decoding, and real latency (`durationMs`) tracking.
-- **WebSocket (`WS` / `WSS`) Inspection**: Parses WebSocket frames alongside HTTP sessions for interactive inspection.
-- **Rich Body Viewers & Auto-Decompression**: Retains up to **512 KB** per direction and auto-decompresses **gzip / deflate / Brotli** (up to **1 MB**). Includes collapsible JSON trees, XML formatting, image preview, URL-encoded forms, Multipart, JSON Lines, SSE, gRPC / schemaless Protobuf field previews, and sandboxed offline HTML/SVG rendering (JavaScript and network access disabled).
-- **AES Auto-Decrypt & Encoding Toolbox**: Configure local AES decryption rules for encrypted payloads, or use the built-in offline toolbox (JSON, Base64, URL, Hex, Gzip, Brotli, Protobuf, QR code, and chained transforms).
+---
 
-### Filtering, Replay, Diff & Collaboration
-- **Multi-Dimensional Filtering & Analytics**: Filter by domain (with subdomain boundary matching and exclusion), content type, HTTP status group, method, protocol (`H2` / `H1` / `WSS` / `TLS`), anomalies/truncation, and one-tap **Hide Raw TLS** noise filtering; inspect traffic breakdowns by host and app.
-- **Request Replay, Scheduling & Code Generation**: Edit Method, URL, Headers, and Body to replay live requests (preserving 301/302 responses), import/export cURL commands, schedule repeated replays, and generate client code snippets.
-- **History, Favorites, Highlights, Diff & HAR 1.2**: Save and reopen capture sessions, import/export standard **HAR 1.2** (compatible with Chrome DevTools, Charles, Proxyman, and Reqable) and JSON, star packets, define highlight and domain block rules, and run side-by-side packet diffs.
-- **Desktop Web Inspector**: Built-in zero-dependency local HTTP server protected by a random 6-digit PIN, accessible over LAN Wi-Fi or `adb forward` for real-time desktop browsing, search, cURL copy, and HAR download.
-- **Adaptive Android Experience & i18n**: Material 3 with Monet dynamic color, Picture-in-Picture (PiP) floating monitor, Live Island / foreground notification controls, **in-app updates** with SHA-256 verification (Stable & Preview channels), and full localization in **English, Simplified Chinese, Traditional Chinese, and Japanese** (including the Web Inspector).
+## Capabilities at a Glance
+
+| Area | Highlights |
+| --- | --- |
+| **Capture Engine** | Kernel eBPF uprobes (`eCapture v2.11.0` + custom `native/apk-uprobes`); in-place APK `.so` / `.so.<ver>` / `.dynsym` + `.symtab` / `/proc/<pid>/maps` discovery; **non-CO-RE** compatible (no kernel BTF required); **ARM64 TBI (`0xb4...`) & PAC** pointer untagging fallback. |
+| **Target Control** | UID-scoped process & child-process isolation; real app icons/names via `PackageManager` + root fallback; auto / one-tap **cold relaunch** for clean HTTP/2 HPACK handshakes; honest host fallback (`:authority`/`Host` → SNI → `uprobe/fd` peer IP → unknown). |
+| **Protocols** | Per-connection `(PID, SSL*, generation)` isolation; **HTTP/2** (per-direction HPACK, stream pairing, cross-direction recovery, preface/frame resync, readable missing-path labels), **HTTP/1.1** (chunked, split headers, latency), **gRPC / Protobuf**, **WebSocket (`WS`/`WSS`)**. |
+| **Body & Crypto** | Auto-decompression (**gzip / deflate / Brotli**); collapsible JSON tree, XML, image, Form, Multipart, JSONL, SSE, schemaless Protobuf, sandboxed offline HTML/SVG; **AES auto-decrypt** rules; offline codec toolbox (JSON, Base64, URL, Hex, Gzip, Brotli, Protobuf, QR). |
+| **Workflow** | Multi-dimensional filters + one-tap **Hide Raw TLS**; live **Request Replay** (with scheduler, cURL import/export & code generation); **History**, **Favorites**, **Highlights**, **Domain Block**, side-by-side **Diff**, and **HAR 1.2** import/export. |
+| **Cross-Device & UX** | Built-in PIN-protected **Desktop Web Inspector** (LAN Wi-Fi or `adb forward`); Material 3 Monet theme, PiP floating monitor, Live Island controls, SHA-256 verified **in-app updates** (Stable/Preview), and **EN / 简体中文 / 繁體中文 / 日本語** i18n. |
+
+---
+
+## Performance & Resource Design
+
+uTap is built to stay lightweight on real phones even under bursty HTTP/2 and media traffic:
+
+- **Zero-MITM Data Path**: Passive eBPF uprobes read plaintext out-of-band—no VPN TUN encapsulation, no TLS re-encryption, and no local TCP proxy hops added to target app latency.
+- **Kernel-Side Early Filtering**: Target UID/PID matching runs inside the eBPF program before touching scratch memory or emitting perf events, keeping overhead minimal for unrelated apps.
+- **Zero-Allocation Hot Path & Compact Probes**: Uses per-CPU BPF scratch maps (`112 B` BPF stack, `0` CO-RE relocations) and a `2 MB` perf ring buffer with `30 ms` cross-CPU sequence reordering.
+- **Decoupled Batched UI**: `CaptureViewModel` batches parsed updates every `100 ms` with hard memory caps so Compose lists stay smooth under high packet rates.
+- **Small Release Footprint**: Signed R8-minified `arm64` APK is **~14.6 MB** (including bundled eCapture and static `3.6 MB` `libapkprobes.so`).
+
+### Engineering Budgets
+
+| Layer | Budget / Limit | Behavior When Reached |
+| --- | --- | --- |
+| **Per-Call eBPF Copy** | `192 KB` (`8 × 24 KB` chunks) | Emits omitted byte count explicitly; never leaks stale bytes |
+| **Perf Ring / Reorder** | `2 MB` buffer · `30 ms` flush · `250 ms` gap cap | Drops reported via `gap` events; idle streams retired (`> 2,048` / `60 s`) |
+| **Parser State** | `512` active connections · `4 MB` max H2 frame | Oldest connection evicted; oversized frames rejected safely |
+| **Body / Decompression** | `512 KB` body/dir · `64 KB` raw · `1 MB` inflate | Truncation and decode errors flagged visibly in detail view |
+| **WebSocket Window** | `200` messages / `1 MB` per session | Rolling window keeps newest frames bounded |
+| **In-Memory Store** | `2,000` packets / `48 MB` · `100 ms` UI batch | FIFO eviction preserves UI responsiveness |
 
 ---
 
 ## Architecture
 
-```text
-Target App (Conscrypt / Bundled APK BoringSSL / OpenSSL .so / .so.<ver>)
-        │  SSL_new · SSL_set_fd · SSL_set_tlsext_host_name
-        │  SSL_read(_ex) · SSL_write(_ex) · SSL_write_early_data · SSL_free
-        ▼
-[ Kernel eBPF Uprobes ]
-  ├── eCapture v2.11.0 ── System TLS probes & session readiness
-  └── Custom arm64 APK Uprobe Adapter (native/apk-uprobes)
-        • Scans APK uncompressed arm64 ELFs, libdirs, and /proc/<pid>/maps
-        • Attaches via ZIP data offset + ELF PT_LOAD offset in-place (no repackaging)
-        • ARM64 user-pointer untagging fallback (TBI / PAC) + non-payload READ_FAIL diagnostics
-        • Emits (PID, TID, UID, SSL*, generation, seq) events reordered across CPUs
-        ▼
-[ Android App Layer (Kotlin + Jetpack Compose + Material 3) ]
-  ├── TlsStreamParser     ── Per-connection HTTP/2 (HPACK + streams), HTTP/1.1, WebSocket
-  ├── CaptureController   ── Incremental caching, domain rules, PiP & notification updates
-  ├── BodyPreview / Crypto / Replay / Diff / HarExporter & HarImporter
-  └── WebInspectorServer  ── Local PIN-protected HTTP server for desktop browser inspection
+```mermaid
+flowchart TB
+    A["Target App<br/>(Conscrypt · Bundled APK BoringSSL · OpenSSL .so / .so.ver)"]
+    B["Kernel eBPF Uprobes<br/>eCapture v2.11.0 + native/apk-uprobes (arm64, non-CO-RE)<br/>In-place ZIP/ELF attach · UID/PID filter · ARM64 TBI/PAC untagging"]
+    C["Userspace Reorder & Identity<br/>Cross-CPU seq reorder · /proc FD peer lookup · PackageManager"]
+    D["Protocol Engine (Kotlin)<br/>TlsStreamParser: HTTP/2 (HPACK) · HTTP/1.1 · gRPC · WebSocket"]
+    E["Mobile UI (Jetpack Compose M3)<br/>Capture · Filters · Diff · Replay · Crypto · Toolbox · PiP"]
+    F["Desktop Web Inspector<br/>Local HTTP + 6-digit PIN (LAN / adb forward) · HAR 1.2"]
+
+    A -- "SSL_new · SSL_set_fd · SNI · SSL_read/write(_ex) · early_data" --> B
+    B -- "2 MB perf buffer" --> C
+    C -- "Ordered JSON stream" --> D
+    D -- "100 ms batched updates" --> E
+    D --> F
 ```
 
-- **Local-First & Privacy-Preserving**: All capture, decoding, decryption rules, transforms, and exports stay strictly on-device. No captured traffic is uploaded to external servers.
+> **Local-first privacy**: All capture, parsing, decryption, and export stay strictly on-device. No traffic is ever uploaded.
 
 ---
 
 ## Quick Start
 
-### Requirements
-- Rooted `arm64-v8a` Android 9+ (API 28+) device (KernelSU, Magisk, or APatch).
+**Requirements**: Rooted `arm64-v8a` Android 9+ (API 28+) device (`KernelSU`, `Magisk`, or `APatch`).
 
-### Installation & Usage
-1. Download the latest signed `uTap-*-arm64-release.apk` from [GitHub Releases](https://github.com/zhengziyi0117/utap/releases) (and optionally verify it against `SHA256SUMS.txt`).
-2. Open **uTap** and grant root and notification permissions.
-3. Select a target application from the top app selector and tap **Start**.
-4. Once probes attach, launch or cold-relaunch the target app to inspect plaintext requests and responses in real time.
-5. *(Optional)* Tap the desktop icon in the top bar to launch **Web Inspector**, then open the displayed LAN URL or run the shown `adb forward` command from your computer.
+1. **Install**: Download the signed `uTap-*-arm64-release.apk` from [GitHub Releases](https://github.com/zhengziyi0117/utap/releases/latest) (verify via `SHA256SUMS.txt`).
+2. **Capture**: Grant root + notification permissions, pick a target app, and tap **Start** (cold-relaunch the target app for complete HTTP/2 headers).
+3. **Desktop *(optional)***: Tap the desktop icon in the top bar to open **Web Inspector** over LAN Wi-Fi or `adb forward`.
 
 ---
 
-## Building from Source
+## Build & Verification
 
-### Prerequisites
-- Android SDK 36 & JDK 17 / 21
-- *(Optional, only when modifying `native/apk-uprobes`)* Go 1.25+ and `clang` with the `bpfel` target
+**Prerequisites**: Android SDK 36, JDK 17 / 21 *(plus Go 1.25+ and `clang` with `bpfel` target if modifying `native/apk-uprobes`)*.
 
 ```sh
-# 1. Optional: rebuild the embedded BPF bytecode and arm64 uprobe adapter
+# Optional: rebuild BPF bytecode + static arm64 uprobe binary
 ./native/apk-uprobes/build.sh
 (cd native/apk-uprobes && go test -v ./... && go vet ./...)
 
-# 2. Run Android unit tests, lint, and assemble APKs
+# Run unit tests (200 JUnit tests), lint, and build APKs
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
 
-# 3. Install and launch the debug build on a connected device
+# Install and launch debug build
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n dev.utap/.MainActivity
 ```
 
-> **Signed CI Releases**: Tagged releases (`vX.Y.Z` or `vX.Y.Z-preview.N`) built via [`.github/workflows/release.yml`](.github/workflows/release.yml) require repository secrets `UTAP_KEYSTORE_BASE64`, `UTAP_KEYSTORE_PASSWORD`, `UTAP_KEY_ALIAS`, and `UTAP_KEY_PASSWORD`.
+<details>
+<summary><strong>CI Signing Secrets & Known Limitations</strong></summary>
 
----
+### CI Release Signing
+Tagged releases (`vX.Y.Z` / `vX.Y.Z-preview.N`) built by [`.github/workflows/release.yml`](.github/workflows/release.yml) require Actions secrets: `UTAP_KEYSTORE_BASE64`, `UTAP_KEYSTORE_PASSWORD`, `UTAP_KEY_ALIAS`, and `UTAP_KEY_PASSWORD`.
 
-## Known Limitations
+### Known Limitations
+- **TLS Coverage**: Hooks public SSL symbols (`SSL_read`, `SSL_write`, `SSL_read_ex`, `SSL_write_ex`, `SSL_write_early_data`, etc.). Does **not** cover **QUIC / HTTP/3**, fully stripped statically linked stacks (e.g., some Flutter `libflutter.so` or WebView `libwebviewchromium.so` builds), or Go native `crypto/tls`.
+- **System Policies**: uTap never modifies global SELinux or battery-optimization settings; aggressive ROM lock-screen freezing may pause capture while the screen is off.
 
-- **Supported TLS Paths**: Captures traffic passing through exposed public SSL APIs (`SSL_read`, `SSL_write`, `SSL_read_ex`, `SSL_write_ex`, `SSL_write_early_data`, etc.). Does **not** currently cover **QUIC / HTTP/3**, statically linked libraries with completely stripped symbols (e.g., some Flutter `libflutter.so` or WebView `libwebviewchromium.so` builds), or Go native `crypto/tls`.
-- **Buffer & Retention Bounds**: Captures up to **192 KB** per SSL call (8 × 24 KB chunks), retains up to **512 KB** per body direction, **64 KB** raw frames, **1 MB** decompressed preview, and **2,000** packets / **48 MB** in memory. Any truncation, decode error, or dropped event is surfaced explicitly rather than hidden.
-- **System Policies**: uTap does not alter global SELinux modes or system battery-optimization policies; aggressive ROM lock-screen freezing may pause background event collection while the screen is off.
+</details>
 
 ---
 
 ## Documentation
 
-- [简体中文文档 (README.zh-CN.md)](README.zh-CN.md)
-- [Validation & Device Test Log (docs/VALIDATION.md)](docs/VALIDATION.md)
-- [Interaction Design Notes (docs/INTERACTION.md)](docs/INTERACTION.md)
-- [Manual Test Checklist (docs/MANUAL_TEST.md)](docs/MANUAL_TEST.md)
+[简体中文 (README.zh-CN.md)](README.zh-CN.md) · [Validation Log](docs/VALIDATION.md) · [Interaction Notes](docs/INTERACTION.md) · [Manual Test Checklist](docs/MANUAL_TEST.md)
