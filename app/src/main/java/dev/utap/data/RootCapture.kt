@@ -10,6 +10,41 @@ import okhttp3.*
 import okio.ByteString
 
 class RootCapture(private val context: Context) {
+    companion object {
+        const val APEX_SSL_LIBRARY = "/apex/com.android.conscrypt/lib64/libssl.so"
+        const val SYSTEM_SSL_LIBRARY = "/system/lib64/libssl.so"
+
+        internal fun defaultTlsLibrary(sdkInt: Int): String =
+            if (sdkInt in 1..28) SYSTEM_SSL_LIBRARY else APEX_SSL_LIBRARY
+
+        internal fun resolveLibraryPath(
+            configured: String,
+            sdkInt: Int,
+            pathExists: (String) -> Boolean = { File(it).exists() },
+        ): String {
+            val trimmed = configured.trim()
+            if (trimmed.isEmpty()) return defaultTlsLibrary(sdkInt)
+            if (trimmed == APEX_SSL_LIBRARY && sdkInt in 1..28 && !pathExists(APEX_SSL_LIBRARY) && pathExists(SYSTEM_SSL_LIBRARY)) {
+                return SYSTEM_SSL_LIBRARY
+            }
+            return trimmed
+        }
+
+        internal fun resolveSslVersion(configured: String, androidRelease: String, sdkInt: Int = 0): String {
+            val trimmed = configured.trim()
+            if (trimmed.isNotEmpty()) return trimmed
+            val parsed = androidRelease.substringBefore('.').trim().toIntOrNull() ?: when {
+                sdkInt >= 37 -> 17
+                sdkInt == 36 -> 16
+                sdkInt == 35 -> 15
+                sdkInt == 34 -> 14
+                sdkInt in 1..33 -> 13
+                else -> 17
+            }
+            return "boringssl_a_${parsed.coerceIn(13, 17)}"
+        }
+    }
+
     @Volatile private var process: Process? = null
     private val pidFile = File(context.filesDir, "ecapture.pid")
     private var nonCore = true
@@ -26,8 +61,9 @@ class RootCapture(private val context: Context) {
     }
 
     suspend fun inspect(config: CaptureConfig): String = withContext(Dispatchers.IO) {
-        require(config.binary.startsWith('/') && config.library.startsWith('/')) { "引擎和 TLS 库必须使用绝对路径" }
-        val p = rootProcess("id; uname -r; test -x ${quote(config.binary)} && echo BINARY_OK; test -r ${quote(config.library)} && echo LIBRARY_OK; test -r /sys/kernel/btf/vmlinux && echo BTF_OK; true")
+        val library = resolveLibraryPath(config.library, android.os.Build.VERSION.SDK_INT)
+        require(config.binary.startsWith('/') && library.startsWith('/')) { "引擎和 TLS 库必须使用绝对路径" }
+        val p = rootProcess("id; uname -r; test -x ${quote(config.binary)} && echo BINARY_OK; test -r ${quote(library)} && echo LIBRARY_OK; test -r /sys/kernel/btf/vmlinux && echo BTF_OK; true")
         val output = StringBuilder()
         val reader = launch { p.inputStream.bufferedReader().useLines { lines -> lines.forEach { if(output.length < 8192) output.appendLine(it) } } }
         try {
@@ -35,7 +71,7 @@ class RootCapture(private val context: Context) {
             reader.join()
             check(output.contains("uid=0")) { "未获得 Root：$output" }
             check(output.contains("BINARY_OK")) { "eCapture 不可执行：${config.binary}" }
-            check(output.contains("LIBRARY_OK")) { "TLS 库不可读取：${config.library}" }
+            check(output.contains("LIBRARY_OK")) { "TLS 库不可读取：$library" }
             nonCore = !output.contains("BTF_OK")
             "Root：已授权\n内核：${output.lineSequence().drop(1).firstOrNull()}\neCapture：v2.11.0 · 可执行\nTLS 库：可读取\nBTF：${if(nonCore) "无，使用 non-CO-RE" else "可用，使用 CO-RE"}"
         } finally { p.destroy(); reader.cancel() }
@@ -44,19 +80,18 @@ class RootCapture(private val context: Context) {
     suspend fun run(config: CaptureConfig, onChunk: (TlsChunk) -> Unit, onLine: (String) -> Unit): Int = withContext(Dispatchers.IO) {
         coroutineScope {
             require(config.pid.isBlank() || config.pid.toIntOrNull()?.let { it > 0 } == true) { "PID 必须是正整数" }
+            val library = resolveLibraryPath(config.library, android.os.Build.VERSION.SDK_INT)
             pidFile.writeText("")
             keepCaptureAwake(onLine)
             val keepAlive = launch { while(isActive) { delay(240000); keepCaptureAwake(onLine) } }
             val port = ServerSocket(0).use { it.localPort }
-            val sslVersion = config.sslVersion.ifBlank {
-                "boringssl_a_${android.os.Build.VERSION.RELEASE.substringBefore('.').toIntOrNull() ?: 17}"
-            }
+            val sslVersion = resolveSslVersion(config.sslVersion, android.os.Build.VERSION.RELEASE, android.os.Build.VERSION.SDK_INT)
             val targetUid=config.targetPackage.takeIf {it.isNotBlank()}?.let {context.packageManager.getApplicationInfo(it,0).uid}
-            val args = listOf(config.binary, "tls", "-m", "text", "--text-source", "hook", "--btf", if(nonCore) "2" else "1", "--mapsize", "256", "--eventaddr", "stdout", "--ecaptureq", "ws://127.0.0.1:$port/", "--libssl", config.library) +
+            val args = listOf(config.binary, "tls", "-m", "text", "--text-source", "hook", "--btf", if(nonCore) "2" else "1", "--mapsize", "256", "--eventaddr", "stdout", "--ecaptureq", "ws://127.0.0.1:$port/", "--libssl", library) +
                 listOf("--ssl_version", sslVersion) + (if(targetUid!=null) listOf("--uid",targetUid.toString()) else emptyList()) +
                 (if(config.pid.isNotBlank()) listOf("--pid", config.pid) else emptyList())
             val command = "echo \$\$ > ${quote(pidFile.absolutePath)}; exec ${args.joinToString(" ", transform = ::quote)}"
-            onLine("启动内置 eCapture v2.11.0 · ${if(nonCore) "non-CO-RE" else "CO-RE"} · ${config.library}")
+            onLine("启动内置 eCapture v2.11.0 · ${if(nonCore) "non-CO-RE" else "CO-RE"} · $sslVersion · $library")
             val p = try { ProcessBuilder("su", "-c", command).start() } catch(e: Exception) { keepAlive.cancel(); throw e }
             process = p
             val discardPlaintext = launch(Dispatchers.IO) { p.inputStream.use { input -> val buffer = ByteArray(8192); while(isActive && input.read(buffer) >= 0) { } } }
@@ -72,7 +107,7 @@ class RootCapture(private val context: Context) {
                 val helper = File(context.applicationInfo.nativeLibraryDir, "libapkprobes.so")
                 if(helper.canExecute() && pid != null && p.isAlive) {
                     val target = config.targetPackage.takeIf { it.isNotBlank() }?.let { context.packageManager.getApplicationInfo(it, 0) }
-                    val extra = " --library " + quote(config.library) + " --uid " + (target?.uid ?: 0) +
+                    val extra = " --library " + quote(library) + " --uid " + (target?.uid ?: 0) +
                         " --pid " + (config.pid.toIntOrNull() ?: 0) + " --apks " + quote(target?.let { (listOf(it.sourceDir) + it.splitSourceDirs.orEmpty()).joinToString(":") }.orEmpty()) +
                         (target?.nativeLibraryDir?.let { " --libdir " + quote(it) } ?: "")
                     val adapter = rootProcess("echo \$\$ > ${quote(apkPidFile.absolutePath)}; exec ${quote(helper.absolutePath)} --owner $pid --parent ${android.os.Process.myPid()}$extra")

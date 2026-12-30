@@ -16,6 +16,7 @@ data class RequestFilter(
     val maxDurationMs: Int? = null,
     val minStatusCode: Int? = null,
     val maxStatusCode: Int? = null,
+    val hideUnknownTls: Boolean = false,
 ) {
     private val regex = if (useRegex) compileSearchRegex(query, caseSensitive) else null
     val regexError: String get() = regex?.exceptionOrNull()?.message.orEmpty()
@@ -23,7 +24,7 @@ data class RequestFilter(
     val count get() = domains.size + excluded.size + kinds.size + methods.size + statuses.size +
         (if (protocol.isNotEmpty()) 1 else 0) + (if (onlyIssues) 1 else 0) + (if (app.isNotBlank()) 1 else 0) +
         listOfNotNull(minDurationMs, maxDurationMs, minStatusCode, maxStatusCode).size +
-        (if (useRegex) 1 else 0) + (if (caseSensitive) 1 else 0)
+        (if (useRegex) 1 else 0) + (if (caseSensitive) 1 else 0) + (if (hideUnknownTls) 1 else 0)
     fun matches(p: Packet): Boolean {
         fun matchesDomain(rule: String): Boolean {val host=domain(p.host);val base=domain(rule);return host==base || (subdomains && host.endsWith(".$base"))}
         if (app.isNotBlank() && !p.packageName.equals(app, true) && !p.app.equals(app, true)) return false
@@ -33,6 +34,7 @@ data class RequestFilter(
         if(statuses.isNotEmpty() && (p.status?.div(100) ?: 0) !in statuses) return false
         if (!within(p.durationMs, minDurationMs, maxDurationMs) || !within(p.status, minStatusCode, maxStatusCode)) return false
         if(protocol.isNotEmpty() && !p.protocol.startsWith(protocol)) return false
+        if (hideUnknownTls && isOpaqueTls(p)) return false
         if (onlyIssues && !hasIssue(p)) return false
         if(kinds.isNotEmpty() && responseKind(p) !in kinds && requestKind(p) !in kinds) return false
         if(query.isNotBlank()) {
@@ -52,6 +54,8 @@ data class RequestFilter(
             (min == null || (value != null && value >= min)) && (max == null || (value != null && value <= max))
 
         fun hasIssue(p: Packet) = p.truncated || p.decodingNote.isNotBlank() || (p.status ?: 0) >= 400
+
+        fun isOpaqueTls(p: Packet): Boolean = p.protocol == "TLS"
 
         fun domain(authority: String): String {
             var value=authority.trim().lowercase().substringAfter("://").substringBefore('/').substringAfterLast('@')

@@ -92,4 +92,14 @@ class RequestFilterTest {
         assertFalse(RequestFilter(maxStatusCode = 599).matches(p(status = null)))
         assertTrue(RequestFilter().matches(p(status = null)))
     }
+
+    @Test fun hideUnknownTlsHidesOnlyOpaqueTlsRecordsAndIncrementsCount() {
+        val filter = RequestFilter(hideUnknownTls = true)
+        assertEquals(1, filter.count)
+        assertFalse(filter.matches(p().copy(protocol = "TLS")))
+        assertTrue(filter.matches(p().copy(protocol = "HTTP/1.1")))
+        assertTrue(filter.matches(p().copy(protocol = "HTTP/2")))
+        assertTrue(filter.matches(p().copy(protocol = "WSS")))
+        assertTrue(RequestFilter().matches(p().copy(protocol = "TLS")))
+    }
 }

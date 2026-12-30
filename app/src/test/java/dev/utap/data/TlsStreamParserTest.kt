@@ -325,4 +325,107 @@ class TlsStreamParserTest {
         assertTrue(packets.last().requestHeaders.isEmpty())
         assertTrue(packets.last().decodingNote.contains("1 项 HPACK"))
     }
+
+    @Test fun nonHttp1PayloadContainingDoubleCrlfIsPreservedAsOpaque() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        val payload = "CUSTOM-PROTO v1\r\nkey: val\r\n\r\npayload".toByteArray()
+        parser.accept(chunk(payload, conn = "opaque-crlf", started = false).copy(sni = "custom.test"))
+        parser.flush()
+        val result = packets.values.single()
+        assertEquals("TLS", result.protocol)
+        assertEquals("custom.test", result.host)
+        assertArrayEquals(payload, Base64.getDecoder().decode(result.requestBodyBase64))
+        assertTrue(result.decodingNote.contains("非标准 HTTP/1"))
+    }
+
+    @Test fun http1FallsBackToConnectionSniWhenHostMissingOrResponseUnpaired() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        parser.accept(chunk("GET /legacy HTTP/1.0\r\nUser-Agent: test\r\n\r\n".toByteArray(), conn = "h10").copy(sni = "legacy.test"))
+        parser.accept(chunk("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".toByteArray(), read = true, conn = "mid-resp", started = false).copy(sni = "mid.test"))
+        parser.accept(chunk("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".toByteArray(), read = true, conn = "no-sni", started = false))
+        parser.flush()
+        val byConn = packets.values.associateBy { it.connectionId }
+
+        val req = byConn.getValue("h10")
+        assertEquals("legacy.test", req.host)
+        assertEquals("/legacy", req.path)
+        assertTrue(req.decodingNote.contains("TLS SNI"))
+
+        val resp = byConn.getValue("mid-resp")
+        assertEquals("mid.test", resp.host)
+        assertEquals(200, resp.status)
+        assertEquals("ok", String(Base64.getDecoder().decode(resp.responseBodyBase64)))
+        assertTrue(resp.decodingNote.contains("TLS SNI"))
+
+        assertEquals("未知目标", byConn.getValue("no-sni").host)
+    }
+
+    @Test fun parsesNativePeerAndFallsBackFromSniToPeer() {
+        val json = """{"type":"tls","pid":10,"uid":1234,"ssl":"a","generation":2,"seq":1,"read":true,"data":"","original":0,"time":9}"""
+        assertEquals("", TlsChunk.parse(json)!!.peer)
+        assertEquals("172.66.147.243:443", TlsChunk.parse(json.dropLast(1) + ""","peer":"172.66.147.243:443"}""")!!.peer)
+
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        // HTTP/2 fallback: authority/host -> sni -> peer -> 未知目标
+        parser.accept(chunk(frame(1, 5, 1, dynamic62), conn = "h2-peer", started = false).copy(peer = "1.2.3.4:443"))
+        // HTTP/1.0 request without Host falls back to peer
+        parser.accept(chunk("GET /p HTTP/1.0\r\nUser-Agent: t\r\n\r\n".toByteArray(), conn = "h1-peer").copy(peer = "5.6.7.8:443"))
+        // Opaque TLS starts unknown, then learns peer on subsequent chunk
+        parser.accept(chunk(ByteArray(20) { 0x42 }, seq = 1, conn = "op-late", started = false))
+        parser.accept(chunk(ByteArray(4) { 0x43 }, seq = 2, conn = "op-late", started = false).copy(peer = "9.9.9.9:853"))
+        parser.flush()
+
+        val byConn = packets.values.associateBy { it.connectionId }
+        val h2 = byConn.getValue("h2-peer")
+        assertEquals("1.2.3.4:443", h2.host)
+        assertTrue(h2.decodingNote.contains("对端地址"))
+
+        val h1 = byConn.getValue("h1-peer")
+        assertEquals("5.6.7.8:443", h1.host)
+        assertTrue(h1.decodingNote.contains("对端地址"))
+
+        val op = byConn.getValue("op-late")
+        assertEquals("9.9.9.9:853", op.host)
+    }
+
+    @Test fun http1ResyncsAfterLeadingNoiseAndParsesFollowingRequest() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        val noise = "GARBAGE-MID-BODY-1234567890"
+        val req = "GET /after HTTP/1.1\r\nHost: resync.test\r\n\r\n"
+        parser.accept(chunk((noise + req).toByteArray(), conn = "h1-resync", started = false))
+        parser.flush()
+        val list = packets.values.toList()
+        assertEquals(2, list.size)
+        val opaque = list.first { it.protocol == "TLS" }
+        assertEquals(noise, String(Base64.getDecoder().decode(opaque.requestBodyBase64)))
+        val http = list.first { it.protocol == "HTTP/1.1" }
+        assertEquals("resync.test", http.host)
+        assertEquals("/after", http.path)
+        assertTrue(http.requestComplete)
+    }
+
+    @Test fun http2ResyncsAfterTruncatedTailAndParsesFollowingFrames() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        // Establish HTTP/2 direction cleanly on stream 1.
+        parser.accept(chunk(frame(1, 5, 1, literal(0x41, "before.test")), seq = 1, conn = "h2-resync"))
+        // Misaligned garbage bytes followed by a valid chained HEADERS + DATA frame pair on stream 3.
+        val garbage = byteArrayOf(0xff.toByte(), 0xff.toByte(), 0xff.toByte(), 0x77, 0x00, 0x00, 0x00, 0x00, 0x01, 0xaa.toByte())
+        val recovered = frame(1, 4, 3, byteArrayOf(0x82.toByte()) + literal(1, "after.test") + literal(4, "/ok")) +
+            frame(0, 1, 3, "recovered".toByteArray())
+        parser.accept(chunk(garbage + recovered, seq = 2, conn = "h2-resync"))
+        parser.flush()
+        val opaque = packets.values.first { it.protocol == "TLS" }
+        assertArrayEquals(garbage, Base64.getDecoder().decode(opaque.requestBodyBase64))
+        assertTrue(opaque.decodingNote.contains("重同步"))
+        val stream3 = packets.values.first { it.streamId == 3 }
+        assertEquals("after.test", stream3.host)
+        assertEquals("/ok", stream3.path)
+        assertEquals("recovered", String(Base64.getDecoder().decode(stream3.requestBodyBase64)))
+        assertTrue(stream3.requestComplete)
+    }
 }

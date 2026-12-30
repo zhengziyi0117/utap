@@ -206,6 +206,12 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                             { onCriteria(criteria.copy(kinds = if (BodyKind.JSON in criteria.kinds) criteria.kinds - BodyKind.JSON else criteria.kinds + BodyKind.JSON)) },
                             label = { Text("JSON") })
                         FilterChip(criteria.onlyIssues, { onCriteria(criteria.copy(onlyIssues = !criteria.onlyIssues)) }, label = { Text("异常") })
+                        val opaqueTlsCount = remember(source) { source.count(RequestFilter::isOpaqueTls) }
+                        FilterChip(
+                            selected = criteria.hideUnknownTls,
+                            onClick = { onCriteria(criteria.copy(hideUnknownTls = !criteria.hideUnknownTls)) },
+                            label = { Text(if (opaqueTlsCount > 0) "隐藏原始 TLS · $opaqueTlsCount" else "隐藏原始 TLS") },
+                        )
                         if (criteria != RequestFilter()) TextButton(onClick = { onCriteria(RequestFilter()) }) { Text("重置") }
                     }
                     if (multiSelectMode) {

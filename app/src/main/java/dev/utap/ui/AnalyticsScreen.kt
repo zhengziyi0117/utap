@@ -74,7 +74,7 @@ internal class PacketAnalytics(packets: List<Packet>) {
 
 @Composable
 fun AnalyticsScreen(state: UiState, wide: Boolean, onApplyFilter: (RequestFilter) -> Unit) {
-    val stats = remember(state.packets, state.config.targetPackage) { PacketAnalytics(state.packetsForTarget()) }
+    val stats = remember(state.packets, state.config.targetPackage, state.targetUid) { PacketAnalytics(state.packetsForTarget()) }
     var segment by rememberSaveable { mutableIntStateOf(0) }
     val overview: @Composable () -> Unit = {
         PageHeading("数据分析", compact = true)

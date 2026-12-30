@@ -53,26 +53,35 @@ data class UiState(
     val blockEnabled: Boolean = false,
     val blockBusy: Boolean = false,
     val blockStatus: String = "",
+    val targetUid: Int? = null,
 ) {
     fun activePackets(): List<Packet> = if (activeHistorySession != null) historyPackets else packets
 
     fun packetsForTarget(source: List<Packet> = packets): List<Packet> =
-        if (config.targetPackage.isBlank()) source else source.filter { it.packageName == config.targetPackage }
+        if (config.targetPackage.isBlank()) source
+        else source.filter {
+            it.packageName == config.targetPackage || (targetUid != null && it.uid == targetUid)
+        }
 }
 
 class CaptureController(private val app: Application) {
     private val viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val nativeBinary = File(app.applicationInfo.nativeLibraryDir, "libecapture.so").absolutePath
     private val prefs = app.getSharedPreferences("utap", 0)
+    private val initialTargetPackage = prefs.getString("targetPackage", "") ?: ""
     private val _state = MutableStateFlow(UiState(
         config = CaptureConfig(
             prefs.getString("binary", null)?.takeUnless { it == "/data/local/tmp/ecapture" || it == "bundled" || (it.startsWith("/data/app/") && it.endsWith("/libecapture.so")) } ?: nativeBinary,
-            prefs.getString("library", null) ?: CaptureConfig().library,
+            RootCapture.resolveLibraryPath(
+                prefs.getString("library", null) ?: RootCapture.defaultTlsLibrary(android.os.Build.VERSION.SDK_INT),
+                android.os.Build.VERSION.SDK_INT,
+            ),
             prefs.getString("sslVersion", null)?.takeUnless { it == "boringssl 1.1.1" } ?: "",
             prefs.getString("pid", "") ?: "",
-            prefs.getString("targetPackage", "") ?: "",
+            initialTargetPackage,
             prefs.getString("targetLabel", "") ?: "",
         ),
+        targetUid = lookupTargetUid(initialTargetPackage),
         amoledBlack = prefs.getBoolean("amoledBlack", false),
         autoMarkRead = prefs.getBoolean("autoMarkRead", false),
         historyRetention = HistoryRetention.entries.find { it.name == prefs.getString("historyRetention", null) } ?: HistoryRetention.MANUAL,
@@ -160,7 +169,8 @@ class CaptureController(private val app: Application) {
         p.request.length + p.response.length + p.payloadBase64.length + p.requestBodyBase64.length + p.responseBodyBase64.length
 
     private fun add(p: Packet) {
-        val identified = identities.identify(p)
+        val snap = _state.value
+        val identified = identities.identify(p, snap.config.targetPackage, snap.targetUid, snap.config.targetLabel)
         val shouldFlushNow: Boolean
         synchronized(storeLock) {
             if (identified.id in deletedThisRun) return
@@ -202,7 +212,7 @@ class CaptureController(private val app: Application) {
         val path = parts[0]
         val maybeEntry = parts.getOrNull(1).orEmpty()
         val label = when {
-            path.endsWith(".apk") && maybeEntry.endsWith(".so") -> "${path.substringAfterLast('/')}!/${maybeEntry.substringAfterLast('/')}"
+            path.endsWith(".apk") && (maybeEntry.endsWith(".so") || maybeEntry.contains(".so.")) -> "${path.substringAfterLast('/')}!/${maybeEntry.substringAfterLast('/')}"
             else -> path.substringAfterLast('/')
         }
         val changed = synchronized(attachedSet) { attachedSet.add(label) }
@@ -227,7 +237,7 @@ class CaptureController(private val app: Application) {
             putString("targetLabel", config.targetLabel)
         }
         val targetChanged = config.targetPackage != _state.value.config.targetPackage
-        _state.update { it.copy(config = config) }
+        _state.update { it.copy(config = config, targetUid = lookupTargetUid(config.targetPackage)) }
         if (targetChanged && blockRequested) clearBlockRules()
     }
 
@@ -271,6 +281,9 @@ class CaptureController(private val app: Application) {
         prefs.edit { putBoolean("autoMarkRead", enabled) }
         _state.update { it.copy(autoMarkRead = enabled) }
     }
+
+    private fun lookupTargetUid(pkg: String): Int? =
+        pkg.takeIf { it.isNotBlank() }?.let { runCatching { app.packageManager.getApplicationInfo(it, 0).uid }.getOrNull() }
 
     private fun resolveTargetUid(): Int? {
         val pkg = _state.value.config.targetPackage
@@ -612,7 +625,7 @@ class CaptureController(private val app: Application) {
             _state.update { it.copy(status = CaptureState.ERROR, message = "无法启动抓包前台服务：${e.message}") }
             return
         }
-        _state.update { it.copy(status = CaptureState.STARTING, message = "", logTail = "", attachedLibs = emptyList(), elapsed = 0) }
+        _state.update { it.copy(status = CaptureState.STARTING, message = "", logTail = "", attachedLibs = emptyList(), elapsed = 0, targetUid = lookupTargetUid(it.config.targetPackage)) }
         job = viewModelScope.launch {
             val parser = TlsStreamParser(::add)
             val flush = launch {
@@ -626,9 +639,10 @@ class CaptureController(private val app: Application) {
             val refreshIdentities = launch {
                 while (isActive) {
                     runCatching { identities.refresh() }
+                    val snap = _state.value
                     synchronized(storeLock) {
                         for ((id, pkt) in packetStore.entries.toList()) {
-                            packetStore[id] = identities.identify(pkt)
+                            packetStore[id] = identities.identify(pkt, snap.config.targetPackage, snap.targetUid, snap.config.targetLabel)
                         }
                     }
                     flushPacketsToUi()

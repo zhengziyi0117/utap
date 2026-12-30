@@ -259,7 +259,7 @@ private val destinations = listOf(
     val inHistory = state.activeHistorySession != null
     LaunchedEffect(inHistory) { if (inHistory) frozen = null }
     val snapshot = if (inHistory) state.historyPackets else (frozen ?: state.packets)
-    val source = remember(snapshot, target, inHistory) { if (inHistory) snapshot else state.packetsForTarget(snapshot) }
+    val source = remember(snapshot, target, state.targetUid, inHistory) { if (inHistory) snapshot else state.packetsForTarget(snapshot) }
     val filtered = remember(source, criteria) { criteria.apply(source) }
     val togglePause = { frozen = if (frozen == null) state.packets else null }
     val onToast: (String) -> Unit = { message ->

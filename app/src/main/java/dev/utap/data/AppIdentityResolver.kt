@@ -10,6 +10,34 @@ import org.json.JSONArray
 /** eBPF comm is a thread name. Use root procfs UID + PackageManager for app labels. */
 class AppIdentityResolver(private val context: Context) {
     data class Identity(val pid: Int, val uid: Int, val packageName: String, val label: String)
+
+    companion object {
+        internal fun selectInventoryPackage(uid: Int, cmd: String, uidPackages: List<String>): String? {
+            if (uid < 1000) return null
+            val proc = cmd.substringBefore(':')
+            return uidPackages.firstOrNull { it == proc }
+                ?: uidPackages.firstOrNull()
+                ?: proc.takeIf { uid >= 10000 && it.contains('.') && !it.contains('/') }
+        }
+
+        internal fun resolvePacketPackage(
+            packetUid: Int?,
+            processIdentity: Identity?,
+            uidPackages: List<String>,
+            preferredPackage: String,
+            preferredUid: Int?,
+        ): String? {
+            if (preferredPackage.isNotBlank() && preferredUid != null && packetUid == preferredUid) {
+                if (processIdentity != null && processIdentity.uid == preferredUid && processIdentity.packageName == preferredPackage) {
+                    return preferredPackage
+                }
+                if (preferredPackage in uidPackages) return preferredPackage
+                if (processIdentity == null && uidPackages.isEmpty()) return preferredPackage
+            }
+            return processIdentity?.packageName ?: uidPackages.firstOrNull()
+        }
+    }
+
     @Volatile private var processes: Map<Int, Identity> = emptyMap()
     private val labels = java.util.concurrent.ConcurrentHashMap<String, String>()
     suspend fun refresh() = withContext(Dispatchers.IO) {
@@ -26,10 +54,10 @@ class AppIdentityResolver(private val context: Context) {
             val found = mutableMapOf<Int, Identity>()
             for(i in 0 until data.length()) {
                 val item = data.getJSONObject(i)
-                val uid = item.getInt("uid"); if(uid < 10000) continue
-                val cmd = item.getString("cmd").substringBefore(':')
-                val names = pm.getPackagesForUid(uid).orEmpty()
-                val packageName = names.firstOrNull { it == cmd } ?: names.firstOrNull() ?: cmd.takeIf { it.contains('.') && !it.contains('/') } ?: continue
+                val uid = item.getInt("uid")
+                val cmd = item.getString("cmd")
+                val names = if (uid >= 1000) pm.getPackagesForUid(uid).orEmpty().toList() else emptyList()
+                val packageName = selectInventoryPackage(uid, cmd, names) ?: continue
                 val label = labels.getOrPut(packageName) {
                     runCatching { pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString() }.getOrDefault(packageName)
                 }
@@ -39,12 +67,22 @@ class AppIdentityResolver(private val context: Context) {
             processes = found
         } finally { process.destroy() }
     }
-    fun identify(packet: Packet): Packet {
-        val identity = processes[packet.pid] ?: packet.uid?.let { uid ->
-            val pkg=context.packageManager.getPackagesForUid(uid)?.firstOrNull() ?: return@let null
-            val label=labels.getOrPut(pkg) { runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg,0)).toString() }.getOrDefault(pkg) }
-            Identity(packet.pid,uid,pkg,label)
-        } ?: return if(packet.packageName.isNotBlank()) packet else packet.copy(app = "未知应用 · PID ${packet.pid}")
-        return packet.copy(app = identity.label, uid = identity.uid, packageName = identity.packageName)
+    fun identify(
+        packet: Packet,
+        preferredPackage: String = "",
+        preferredUid: Int? = null,
+        preferredLabel: String = "",
+    ): Packet {
+        val pm = context.packageManager
+        val procIdentity = processes[packet.pid]
+        val resolvedUid = packet.uid ?: procIdentity?.uid
+        val uidPackages = resolvedUid?.let { pm.getPackagesForUid(it).orEmpty().toList() }.orEmpty()
+        val pkg = resolvePacketPackage(resolvedUid, procIdentity, uidPackages, preferredPackage, preferredUid)
+            ?: return if(packet.packageName.isNotBlank()) packet else packet.copy(app = "未知应用 · PID ${packet.pid}")
+        val label = labels.getOrPut(pkg) {
+            runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }
+                .getOrElse { if (pkg == preferredPackage && preferredLabel.isNotBlank()) preferredLabel else pkg }
+        }
+        return packet.copy(app = label, uid = resolvedUid, packageName = pkg)
     }
 }

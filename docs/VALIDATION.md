@@ -169,3 +169,51 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
   - 抓包列表双 Tab、图片缩略图、5 色高亮/多选 Diff、AMOLED 纯黑模式与 Android 画中画（PiP）自动/手动切换；
   - 历史会话保存/回看、导入外部 `.har`（含 ProxyPin / Chrome 导出）、收藏夹与 AES 自动解密规则实测；
   - 电脑大屏协同扫码直连与网页端筛选导出 HAR / 远程重发。
+
+## 2026-12-29 · 0.7.1 采集发现修复、未知流量降噪与模拟器验证
+
+### 环境与说明
+- 本地 `adb devices -l` 无物理真机连接，使用 Android 13 `aosp_atd;x86_64` 模拟器（`utap_atd_33`，Linux 5.15.41，`adb root`）配合 `eCapture v2.11.0 amd64` 与同源 `x86_64` 端口版 `apkprobes-amd64`（仅将 `lib/arm64-v8a/`、`EM_AARCH64` 与 BPF 寄存器名适配为 `x86_64`）对 5 款真实开源应用进行 eBPF uprobe 抓包实测。仅记录汇总指标与不含敏感信息的公开路径，不包含任何 Cookie、token 或私人正文。
+
+### 5 款应用实测矩阵
+- **F-Droid (`org.fdroid.fdroid`, UID 10094, Conscrypt)**：通过 — 27 chunk、1 条连接、4 个 HTTP/1.1 请求（`HEAD/GET f-droid.org/repo/entry.jar`、`index-v2.json`），均返回 `200 OK`，无缺片/截断。
+- **NewPipe (`org.schabi.newpipe`, UID 10095, OkHttp + Conscrypt)**：通过 — 142 chunk、1 条 HTTP/2 连接（`sni=www.youtube.com`，107.7 KB RX），`GET /results -> 200`、`POST /youtubei/v1/browse -> 200`，无缺片或 HPACK 错误。
+- **DuckDuckGo (`com.duckduckgo.mobile.android`, UID 10098, OkHttp + WebView)**：部分通过 — OkHttp 流量正常捕获（50 chunk、6 条 HTTP/2 连接，`improving.duckduckgo.com` 与 `staticcdn.duckduckgo.com/trackerblocking/v5/current/android-tds.json` 222.7 KB `200 OK`）；WebView 无法捕获（`webview.apk!libwebviewchromium.so` 91.2 MB 的 `.dynsym` 与 `.symtab` 均无 SSL 符号）。
+- **PiliPlus (`com.example.piliplus`, UID 10097, Flutter)**：未捕获（已知边界）— 存在 11 条活跃 TCP 443 连接，0 chunk（`libflutter.so` 在 arm64 与 x86_64 上均已剥离 `.dynsym` 与 `.symtab` 中的 SSL 符号）。
+- **Termux (`com.termux`, UID 10096, OpenSSL 3.0.0 `libssl.so.3` + `curl`)**：
+  - 修复前（默认发现）：0 chunk（原逻辑仅匹配 `.so` 后缀，跳过 `libssl.so.3`）。
+  - 修复前（显式 `--library .../libssl.so.3`）：通过 — 挂载 11 个 OpenSSL 3 探针，捕获 8 chunk（HTTP/1.1 `example.com/ -> 200` 与 HTTP/2 `httpbin.org/get -> 200`）。
+  - **修复后（默认发现，不传 `--library .../libssl.so.3`）**：**通过** — 经 `adb reverse` + 本机透明 TCP 转发直连真实 `example.com:443` / `httpbin.org:443`（完整端到端 TLS 握手与证书校验）。首个限速 `curl` 触发 `/proc/<pid>/maps` 250ms 轮询并自动挂载 `/data/local/tmp/termux-usr/lib/libssl.so.3` 全部探针；随后全速请求均从首字节捕获：11 chunk、3 条连接（`HTTP/1.1`: 2、`HTTP/2`: 1）、`gaps=0`、`seq_gaps=0`、`truncated=0`、`hpack_err=0`（2× `GET example.com/ -> 200` 与 `s1: GET httpbin.org/get -> 200`，`sni=httpbin.org`）。
+- **`uprobe/fd` 模拟器验证**：新版 `tls_bpf.o` 中的纯 `uprobe/fd`（`SSL_set_fd` / `SSL_set_rfd` / `SSL_set_wfd`）通过 Linux 5.15 BPF verifier，在 Conscrypt `libssl.so` 与 Termux `libssl.so.3` 上均成功挂载全部 3 个 `enter_fd` 探针，且 Termux `curl` 11 个事件照常无缺片捕获。说明：`libcurl.so` 实测使用 `SSL_set_bio`/`SSL_set0_rbio`/`SSL_set0_wbio` 而非 `SSL_set_fd`，且 `adb reverse` 走回环 `127.0.0.1`（被 `resolveUniqueProcessPeer` 的非回环规则过滤），因此非回环场景的 `peer` 解析输出目前由 Go/JUnit 单元测试覆盖，待真机实测进一步确认。
+
+### 0.7.1 (10) 主要改动
+1. **原生适配器库发现与符号解析**（`native/apk-uprobes/main.go`、`main_test.go`）：
+   - `isSharedLibrary` 支持 `.so` 与带版本号 `.so.<ver>`（如 `libssl.so.3`、`libssl.so.1.1`），覆盖 `--libdir`、`/proc/<pid>/maps` 及 APK ZIP 扫描。
+   - `parseMapsLibraryPath` 按前 5 列空白分隔提取完整路径（兼容路径含空格与跳过 `(deleted)` 项），`isCapturableApkPath` 扩展至 `/data/user/`、`/data/user_de/` 与 `/data/data/`。
+   - `collectSSLProbes` 合并 `.dynsym` 与 `.symtab` 并按 `(kind, offset)` 去重，避免重复挂载。
+2. **原生 `uprobe/fd` 与对端 `IP:port` 兜底**（`native/apk-uprobes/bpf/tls.c`、`main.go`、`TlsChunk.kt`）：
+   - 新增纯 `uprobe/fd` 记录 `SSL_set_fd` / `SSL_set_rfd` / `SSL_set_wfd` 绑定的 socket FD（保持 `0` 条 CO-RE 重定位），用户态通过 `/proc/<pid>/fd/<fd>` 与 `/proc/<pid>/net/tcp{,6}` 关联对端 `IP:port`；无 FD 且无 SNI 时仅当进程仅存在唯一非回环 `ESTABLISHED` 远端对端才兜底，绝不猜测。
+3. **Android 9–12 与 18+ 引擎兼容性**（`RootCapture.kt`、`Capture.kt`、`RootCaptureConfigTest.kt`）：
+   - 默认 `ssl_version` 收敛到内嵌 `libecapture.so` 实际包含的 `boringssl_a_13`..`boringssl_a_17`，兼容预览代号（按 `SDK_INT` 回退）并保留自定义覆盖值。
+   - Android 9（API 28）且 APEX 路径不存在时回退至 `/system/lib64/libssl.so`。
+4. **系统应用、共享 UID 归属与目标过滤**（`AppIdentityResolver.kt`、`CaptureViewModel.kt`、`MainActivity.kt`、`AnalyticsScreen.kt`、`TargetFilteringAndIdentityTest.kt`）：
+   - `--inventory` 清单允许 `uid >= 1000` 系统应用解析；`UiState` 记录 `targetUid`，`packetsForTarget` 按 `packageName == config.targetPackage || (targetUid != null && uid == targetUid)` 匹配，避免 `sharedUserId` 或受限 `PackageManager` 漏显目标报文；`recordAttachedLib` 兼容 APK 内 `.so.<ver>` 标签。
+5. **主机名回退链、异常载荷保留与 HTTP/1.1 & HTTP/2 帧重同步**（`TlsStreamParser.kt`、`TlsStreamParserTest.kt`）：
+   - 主机名按 `authority/host → SNI → peer → 未知目标` 回退并标注来源；后续分片补齐 SNI/peer 时即时刷新既有 `opaque` 记录（即使分片小于 16 字节）。
+   - 含 `\r\n\r\n` 的非标准载荷保留为 `TLS` 原始记录，不再静默丢弃；前缀噪音或截断错位后，严格匹配 HTTP/1.1 起始行或连续合法 HTTP/2 帧头时重同步恢复（HPACK 上下文严格重置）。
+6. **一键隐藏原始 TLS 噪音筛选**（`RequestFilter.kt`、`RequestFilters.kt`、`Screens.kt`、`RequestFilterTest.kt`、`PacketAnalyticsTest.kt`）：
+   - 抓包页快捷栏新增「隐藏原始 TLS」芯片（带实时计数），高级筛选新增开关与 `WSS` 协议芯片，`RequestFilterSaver` 在末尾追加索引 18 以兼容旧状态恢复。
+
+### 自动验证结果
+- **Go 单测与静态检查**：`go test -v ./... && go vet ./...` 全部通过（覆盖 `isSharedLibrary`、`parseMapsLibraryPath`、`collectSSLProbes` 含 `SSL_set_*fd`、`parseProcNetAddr`/`parseProcNetInodes`/`isLoopbackPeer`）。
+- **原生 arm64 重建**：`native/apk-uprobes/build.sh` 重编 `tls_bpf.o`（`BTF.ext core_relo_len=0`，`0` 条 CO-RE 重定位）与 `app/src/main/jniLibs/arm64-v8a/libapkprobes.so`（`ELF 64-bit LSB executable, ARM aarch64, statically linked`，`3,735,736` 字节，SHA-256 `aadd7fe701ef08408742fc15e43d5046a745f6c07a33e44bf650fce178110af2`）。
+- **Android 构建 / 单测 / Lint**：由于当前环境 `repo.maven.apache.org` 返回 HTTP 429 且 GCS 镜像返回 HTTP 403，通过仓库外的临时 `--init-script` 使用 Aliyun/Tencent 镜像执行 `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:assembleDebug --console=plain`（未改动 `settings.gradle.kts`）：
+  - `:app:testDebugUnitTest`：**174** 项测试通过（较 0.7.0 的 162 项新增 12 项），`0` 失败、`0` 错误、`0` 跳过；
+  - `:app:lintDebug` 与 `lintVitalRelease`：**0** 错误、`5` 条既有依赖/Gradle 版本更新提示；
+  - Debug (`76,664,358` 字节) 与 Release (`57,823,529` 字节) APK 均已核对为 `0.7.1 (10)`，内置 `lib/arm64-v8a/libapkprobes.so` SHA-256 完全一致，且 Release 清单不含任何 debug/测试接收器（仅保留 `ProfileInstallReceiver`）。
+
+### 未通过 / 待真机验收项
+- 当前无物理 arm64 真机连接（`adb devices -l` 为空，模拟器已关闭），未执行真机覆盖安装、测试提示音广播与真机 eBPF 实测；
+- 待连接物理真机后验收：新版 arm64 `libapkprobes.so` 在真机内核 verifier 的加载（含 `uprobe/fd`）与 `.so.<ver>` / `.symtab` / 非回环 `peer` IP 兜底 / `sharedUserId` / 系统应用抓包效果、抓包页「隐藏原始 TLS」芯片与 `WSS` 筛选、Android 9–12 / 18+ `boringssl_a_*` 与 `/system/lib64/libssl.so` 兼容性，以及 0.7.0 其余真机项（WebSocket、域名拦截、PiP、历史/HAR 与 Web Inspector）。
+- 已知边界不变：`SSL_set_bio` 类客户端无法直接由 `uprobe/fd` 拿 FD（若进程存在多条并发连接则保持未知、绝不猜测）；静态链接且彻底剥离符号的 BoringSSL（如 Flutter `libflutter.so`、WebView `libwebviewchromium.so`）与 QUIC/HTTP/3 不在无符号 uprobe 覆盖范围内。
+

@@ -42,6 +42,7 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
         var startSeen = false
         var isHttp2 = false
         var sni = ""
+        var peer = ""
         val requests = java.util.ArrayDeque<Http1Message>()
         var webSocketMessage: Http1Message? = null
         var wsWrite: WebSocketStreamDecoder? = null
@@ -50,6 +51,7 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
         var opaqueWrite: Http1Message? = null
     }
     private class Http1Message(val initial: Packet, val startTime: Long) {
+        var resolvedHost: String = initial.host
         val wsMessages = mutableListOf<WebSocketMessage>()
         var wsTotalBytes = 0
         var isWebSocket = false
@@ -65,6 +67,7 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
     }
     private class Message(val initial: Packet, val startTime: Long) {
         var sni = ""
+        var peer = ""
         val requestHeaders = linkedMapOf<String, String>(); val responseHeaders = linkedMapOf<String, String>()
         val requestBody = ByteArrayOutputStream(); val responseBody = ByteArrayOutputStream(); val raw = ByteArrayOutputStream()
         var bytes = 0L; var requestEnd = false; var responseEnd = false; var truncated = false; var note = ""; var durationMs: Int? = null
@@ -93,6 +96,16 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
     @Synchronized fun accept(chunk: TlsChunk) {
         val c = connections.getOrPut(chunk.connection) { Connection() }
         if(chunk.sni.isNotBlank()) c.sni = chunk.sni
+        if(chunk.peer.isNotBlank()) c.peer = chunk.peer
+        val connFallback = c.sni.ifBlank { c.peer }
+        if (connFallback.isNotBlank()) {
+            listOfNotNull(c.opaqueRead, c.opaqueWrite).forEach { m ->
+                if (m.resolvedHost == "未知目标") {
+                    m.resolvedHost = connFallback
+                    dirtyHttp1[m.initial.id] = m
+                }
+            }
+        }
         if(connections.size > 512) connections.remove(connections.keys.first())
         val d = if(chunk.read) c.read else c.write
         if (d.protocol == 3) {
@@ -179,6 +192,13 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
             val stream = ((octet(5) and 127) shl 24) or (octet(6) shl 16) or (octet(7) shl 8) or octet(8)
             if (!validFrameHeader(length, type, flags, stream, d.frameLimit(c.startSeen))) {
                 val raw = frames.readByteArray()
+                val resync = findHttp2ResyncOffset(raw, d.frameLimit(c.startSeen))
+                if (resync > 0) {
+                    d.loseContext("HTTP/2 帧边界重同步：已保留偏移前原始字节，HPACK 上下文已重置")
+                    recordOpaque(c, chunk, raw.copyOfRange(0, resync), d.note)
+                    frames.write(raw, resync, raw.size - resync)
+                    continue
+                }
                 d.loseBytes("HTTP/2 帧头无效或超过协商上限，HPACK 上下文已重置")
                 recordOpaque(c, chunk, raw, d.note)
                 return
@@ -209,6 +229,7 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
                 dirtyHttp2.remove(eldest)?.let(::publish)
             }
             if (c.sni.isNotBlank()) m.sni = c.sni
+            if (c.peer.isNotBlank()) m.peer = c.peer
             m.bytes+=raw.size; append(m.raw,raw,RAW_LIMIT); if(chunk.original>chunk.data.size) m.truncated=true
             if (m.note.isBlank()) m.addNote(d.note)
             val padded = flags and 8 != 0
@@ -274,10 +295,12 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
 
     private fun recordOpaque(c: Connection, chunk: TlsChunk, raw: ByteArray, note: String) {
         val cached = if (chunk.read) c.opaqueRead else c.opaqueWrite
+        val fallbackHost = c.sni.ifBlank { c.peer }
         val m = cached ?: Http1Message(Packet(sequence++, timestamp=now(), app="PID ${chunk.pid}",
-            host=c.sni.ifBlank { "未知目标" }, path="未识别 TLS 明文", method="TLS", protocol="TLS", bytes=0,
+            host=fallbackHost.ifBlank { "未知目标" }, path="未识别 TLS 明文", method="TLS", protocol="TLS", bytes=0,
             pid=chunk.pid, uid=chunk.uid, request="", connectionId=chunk.connection, threadName=chunk.thread,
             nativeTimestamp=chunk.nativeTime), now()).also { if (chunk.read) c.opaqueRead=it else c.opaqueWrite=it }
+        if (m.resolvedHost == "未知目标" && fallbackHost.isNotBlank()) m.resolvedHost = fallbackHost
         m.note = note
         if (chunk.read) m.resp = "TLS 明文" else m.req = "TLS 明文"
         m.bytes += raw.size
@@ -337,19 +360,60 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
                 val boundary=text.indexOf("\r\n\r\n")
                 if(boundary<0) {
                     if(d.pending.size>65536 || (d.pending.size>=16 && !Regex("^(HTTP/1\\.[01] |GET |POST |PUT |DELETE |PATCH |HEAD |OPTIONS |CONNECT |TRACE )").containsMatchIn(text))) {
+                        val resync = findHttp1Start(text, 1)
+                        if (resync > 0) {
+                            recordOpaque(c, chunk, d.pending.copyOfRange(0, resync), d.note.ifBlank { "HTTP/1 起始位置前存在未识别字节；已保留前缀并尝试重同步" })
+                            d.pending = d.pending.copyOfRange(resync, d.pending.size)
+                            continue
+                        }
                         val raw=d.pending;d.pending=byteArrayOf()
                         recordOpaque(c, chunk, raw, d.note.ifBlank { "未取得协议起始位置；内容按连接及方向保留。请在开始抓包后重新建立连接" })
-
                     }
                     return
                 }
                 val head=text.substring(0,boundary);val first=head.substringBefore("\r\n")
                 val request=Regex("^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE) (\\S+) HTTP/1\\.[01]").find(first)
                 val status=Regex("^HTTP/1\\.[01] (\\d{3})").find(first)?.groupValues?.get(1)?.toIntOrNull()
-                if(request==null && status==null) {d.pending=byteArrayOf();return}
+                if (request == null && status == null) {
+                    val resync = findHttp1Start(text, 1)
+                    if (resync > 0) {
+                        recordOpaque(c, chunk, d.pending.copyOfRange(0, resync), d.note.ifBlank { "非标准 HTTP/1 前缀；已保留前缀并尝试重同步" })
+                        d.pending = d.pending.copyOfRange(resync, d.pending.size)
+                        continue
+                    }
+                    val raw = d.pending
+                    d.pending = byteArrayOf()
+                    recordOpaque(c, chunk, raw, d.note.ifBlank { "非标准 HTTP/1 报文；原始明文已按连接及方向保留" })
+                    return
+                }
                 val hm=head.split("\r\n").drop(1).mapNotNull { line -> val i=line.indexOf(':');if(i<1) null else line.substring(0,i).lowercase() to line.substring(i+1).trim() }.toMap()
-                val m=if(chunk.read) c.requests.peekFirst() ?: Http1Message(Packet(sequence++,timestamp=now(),app="PID ${chunk.pid}",host="未知目标",path="HTTP/1 响应",method="RESP",protocol="HTTP/1.1",bytes=0,pid=chunk.pid,uid=chunk.uid,request="",connectionId=chunk.connection,threadName=chunk.thread,nativeTimestamp=chunk.nativeTime), now())
-                    else Http1Message(Packet(sequence++,timestamp=now(),app="PID ${chunk.pid}",host=hm["host"] ?: "未知目标",path=request?.groupValues?.get(2) ?: "/",method=request?.groupValues?.get(1) ?: "TLS",protocol="HTTP/1.1",bytes=0,pid=chunk.pid,uid=chunk.uid,request="",connectionId=chunk.connection,threadName=chunk.thread,nativeTimestamp=chunk.nativeTime), now()).also {c.requests.addLast(it);if(c.requests.size>128) c.requests.removeFirst()}
+                val fallbackHost = c.sni.ifBlank { c.peer }
+                val m = if (chunk.read) {
+                    c.requests.peekFirst() ?: Http1Message(
+                        Packet(sequence++, timestamp = now(), app = "PID ${chunk.pid}", host = fallbackHost.ifBlank { "未知目标" },
+                            path = "HTTP/1 响应", method = "RESP", protocol = "HTTP/1.1", bytes = 0, pid = chunk.pid,
+                            uid = chunk.uid, request = "", connectionId = chunk.connection, threadName = chunk.thread,
+                            nativeTimestamp = chunk.nativeTime), now()
+                    ).also {
+                        if (c.sni.isNotBlank()) it.note = "目标来自本连接的 TLS SNI，尚未取得此连接的 HTTP/1 请求"
+                        else if (c.peer.isNotBlank()) it.note = "目标来自本连接的对端地址（未取得域名或 SNI），尚未取得此连接的 HTTP/1 请求"
+                    }
+                } else {
+                    val headerHost = hm["host"]?.takeIf { it.isNotBlank() }
+                    Http1Message(
+                        Packet(sequence++, timestamp = now(), app = "PID ${chunk.pid}", host = headerHost ?: fallbackHost.ifBlank { "未知目标" },
+                            path = request?.groupValues?.get(2) ?: "/", method = request?.groupValues?.get(1) ?: "TLS",
+                            protocol = "HTTP/1.1", bytes = 0, pid = chunk.pid, uid = chunk.uid, request = "",
+                            connectionId = chunk.connection, threadName = chunk.thread, nativeTimestamp = chunk.nativeTime), now()
+                    ).also {
+                        if (headerHost == null) {
+                            if (c.sni.isNotBlank()) it.note = "目标来自本连接的 TLS SNI，请求未携带 Host 头"
+                            else if (c.peer.isNotBlank()) it.note = "目标来自本连接的对端地址（未取得域名或 SNI），请求未携带 Host 头"
+                        }
+                        c.requests.addLast(it)
+                        if (c.requests.size > 128) c.requests.removeFirst()
+                    }
+                }
                 if(chunk.read) {m.resp=head;m.status=status;m.durationMs=(now()-m.startTime).coerceAtLeast(0).toInt();if(status==null || status>=200 || status==101) c.requests.pollFirst()} else m.req=head
                 consume(boundary+4,m)
                 if(status!=null && status in 100..199 && status!=101) {publishHttp1(m);continue}
@@ -405,7 +469,7 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
     }
     private fun publishHttp1(m: Http1Message) {
         val rb=m.reqBody.toByteArray();val sb=m.respBody.toByteArray()
-        emit(m.initial.copy(protocol=if (m.isWebSocket) "WSS" else m.initial.protocol, webSocketMessages=m.wsMessages.toList(),
+        emit(m.initial.copy(host=m.resolvedHost, protocol=if (m.isWebSocket) "WSS" else m.initial.protocol, webSocketMessages=m.wsMessages.toList(),
             status=m.status,bytes=m.bytes,durationMs=m.durationMs,request=if(m.req.isNotEmpty()) m.req+"\n\n"+BodyInspection.preview(rb,m.req) else "",
             response=if(m.resp.isNotEmpty()) m.resp+"\n\n"+BodyInspection.preview(sb,m.resp) else "",requestHeaders=m.req,responseHeaders=m.resp,
             requestBodyBase64=base64(rb),responseBodyBase64=base64(sb),payloadBase64=base64(m.raw.toByteArray()),requestComplete=m.reqEnd,responseComplete=m.respEnd,truncated=m.truncated,decodingNote=m.note))
@@ -459,10 +523,16 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
         val requestBody=m.requestBody.toByteArray(); val responseBody=m.responseBody.toByteArray()
         val h=m.requestHeaders
         val authority = h[":authority"] ?: h["host"]
-        val note = if (authority == null && m.sni.isNotBlank()) {
-            listOf(m.note, "目标来自本连接的 TLS SNI，尚未取得此流的请求主机名").filter { it.isNotEmpty() }.joinToString("\n")
+        val fallbackHost = m.sni.ifBlank { m.peer }
+        val note = if (authority == null && fallbackHost.isNotBlank()) {
+            val source = if (m.sni.isNotBlank()) {
+                "目标来自本连接的 TLS SNI，尚未取得此流的请求主机名"
+            } else {
+                "目标来自本连接的对端地址（未取得域名或 SNI）"
+            }
+            listOf(m.note, source).filter { it.isNotEmpty() }.joinToString("\n")
         } else m.note
-        emit(m.initial.copy(host=authority ?: m.sni.ifBlank { m.initial.host },path=h[":path"] ?: m.initial.path,
+        emit(m.initial.copy(host=authority ?: fallbackHost.ifBlank { m.initial.host },path=h[":path"] ?: m.initial.path,
             method=h[":method"] ?: if(m.responseHeaders.containsKey(":status")) "RESP" else "H2",
             status=m.responseHeaders[":status"]?.toIntOrNull(),bytes=m.bytes,durationMs=m.durationMs,
             request=if(req.isNotBlank() || requestBody.isNotEmpty()) req+"\n\n"+BodyInspection.preview(requestBody,req) else "",
@@ -470,6 +540,49 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
             direction=if(m.responseHeaders.isNotEmpty()) "接收" else "发送",truncated=m.truncated,
             payloadBase64=base64(m.raw.toByteArray()),requestHeaders=req,responseHeaders=resp,
             requestBodyBase64=base64(requestBody),responseBodyBase64=base64(responseBody),requestComplete=m.requestEnd,responseComplete=m.responseEnd,decodingNote=note))
+    }
+    private fun findHttp1Start(text: String, fromIndex: Int = 1): Int {
+        if (fromIndex >= text.length) return -1
+        val match = Regex("(?:HTTP/1\\.[01] \\d{3} |(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE) \\S+ HTTP/1\\.[01]\\r\\n)")
+            .find(text, fromIndex)
+        return match?.range?.first ?: -1
+    }
+    private fun findHttp2ResyncOffset(bytes: ByteArray, maxFrameSize: Int): Int {
+        if (bytes.size < 10) return -1
+        val coreTypes = setOf(0, 1, 3, 4, 6, 7, 8)
+        for (pos in 1..(bytes.size - 9)) {
+            if ((bytes[pos + 5].toInt() and 0x80) != 0) continue
+            val len = u24(bytes, pos)
+            val type = bytes[pos + 3].toInt() and 255
+            if (type !in coreTypes) continue
+            val flags = bytes[pos + 4].toInt() and 255
+            val stream = ((bytes[pos + 5].toInt() and 127) shl 24) or u24(bytes, pos + 6)
+            if (!validFrameHeader(len, type, flags, stream, maxFrameSize)) continue
+            val next = pos + 9 + len
+            if (next > bytes.size) continue
+            if (next + 9 <= bytes.size) {
+                if ((bytes[next + 5].toInt() and 0x80) != 0) continue
+                val nextLen = u24(bytes, next)
+                val nextType = bytes[next + 3].toInt() and 255
+                val nextFlags = bytes[next + 4].toInt() and 255
+                val nextStream = ((bytes[next + 5].toInt() and 127) shl 24) or u24(bytes, next + 6)
+                if (recognizableFrameType(nextType) && validFrameHeader(nextLen, nextType, nextFlags, nextStream, maxFrameSize)) {
+                    return pos
+                }
+            } else if (next == bytes.size && type == 1 && (flags and 4) != 0 && len > 0) {
+                var start = pos + 9
+                val padding = if ((flags and 8) != 0) bytes[start++].toInt() and 255 else 0
+                if ((flags and 32) != 0) start += 5
+                val end = pos + 9 + len - padding
+                if (start < end) {
+                    val block = bytes.copyOfRange(start, end)
+                    if (runCatching { Http2HeaderDecoder.decodePartial(block).headers.isNotEmpty() }.getOrDefault(false)) {
+                        return pos
+                    }
+                }
+            }
+        }
+        return -1
     }
     private fun u24(b: ByteArray,i: Int)=((b[i].toInt() and 255) shl 16) or ((b[i+1].toInt() and 255) shl 8) or (b[i+2].toInt() and 255)
     private fun append(out: ByteArrayOutputStream,b: ByteArray,limit: Int) { if(out.size()<limit) out.write(b,0,minOf(b.size,limit-out.size())) }

@@ -57,6 +57,20 @@ static __attribute__((always_inline)) int sni_event(struct regs *ctx, u64 name) 
     output(ctx, &events, 0xffffffffULL, e, 72 + size);
     return 0;
 }
+static __attribute__((always_inline)) int fd_event(struct regs *ctx, int fd) {
+    u64 id = pid_tid(), ssl = ctx->x[0];
+    if (!allowed(id) || !ssl || fd < 0) return 0;
+    u32 zero = 0;
+    struct event *e = lookup(&scratch, &zero);
+    if (!e) return 0;
+    struct conn *conn = connection(ssl, id);
+    if (!conn) return 0;
+    e->time = ktime(); e->ssl = ssl; e->generation = conn->generation; e->seq = 0;
+    e->pid = id >> 32; e->tid = id; e->uid = uid_gid(); e->direction = 8;
+    e->len = 0; e->original = (u32)fd; comm(e->comm, 16);
+    output(ctx, &events, 0xffffffffULL, e, 72);
+    return 0;
+}
 static __attribute__((always_inline)) int enter(struct regs *ctx, void *calls, int ex) {
     u64 id = pid_tid(); if (!allowed(id)) return 0;
     struct call c = {ctx->x[0], ctx->x[1], ex ? ctx->x[3] : 0};
@@ -100,6 +114,7 @@ SEC("uprobe/ctrl") int enter_ctrl(struct regs *ctx) {
     if ((u32)ctx->x[1] != 55 || ctx->x[2] != 0) return 0;
     return sni_event(ctx, ctx->x[3]);
 }
+SEC("uprobe/fd") int enter_fd(struct regs *ctx) { return fd_event(ctx, (int)ctx->x[1]); }
 SEC("uprobe/read") int enter_read(struct regs *ctx) { return enter(ctx, &reads, 0); }
 SEC("uretprobe/read") int leave_read(struct regs *ctx) { return leave(ctx, &reads, 1); }
 SEC("uprobe/write") int enter_write(struct regs *ctx) { return enter(ctx, &writes, 0); }

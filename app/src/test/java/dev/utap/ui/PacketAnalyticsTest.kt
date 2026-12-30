@@ -79,7 +79,7 @@ class PacketAnalyticsTest {
         val filter = RequestFilter(
             app = "one.browser", statuses = setOf(2), domains = setOf("example.org"),
             useRegex = true, caseSensitive = true, minDurationMs = 200, maxDurationMs = 1500,
-            minStatusCode = 200, maxStatusCode = 299,
+            minStatusCode = 200, maxStatusCode = 299, hideUnknownTls = true,
         )
         val scope = object : SaverScope { override fun canBeSaved(value: Any) = true }
         val saved = with(RequestFilterSaver) { scope.save(filter) } as List<*>
@@ -87,5 +87,6 @@ class PacketAnalyticsTest {
         val legacyBase = RequestFilter(app = "", statuses = setOf(2), domains = setOf("example.org"))
         assertEquals(legacyBase, RequestFilterSaver.restore(saved.take(11)))
         assertEquals(legacyBase.copy(app = "one.browser"), RequestFilterSaver.restore(saved.take(12)))
+        assertEquals(filter.copy(hideUnknownTls = false), RequestFilterSaver.restore(saved.take(18)))
     }
 }

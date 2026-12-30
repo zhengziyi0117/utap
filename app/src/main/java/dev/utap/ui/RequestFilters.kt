@@ -32,7 +32,7 @@ val RequestFilterSaver = listSaver<RequestFilter, Any>(
             filter.subdomains, filter.kinds.joinToString(",") { it.name }, filter.methods.joinToString(","),
             filter.statuses.joinToString(","), filter.protocol, filter.onlyIssues, filter.order.name, filter.app,
             filter.useRegex, filter.caseSensitive, filter.minDurationMs ?: -1, filter.maxDurationMs ?: -1,
-            filter.minStatusCode ?: -1, filter.maxStatusCode ?: -1,
+            filter.minStatusCode ?: -1, filter.maxStatusCode ?: -1, filter.hideUnknownTls,
         )
     },
     restore = { values ->
@@ -50,6 +50,7 @@ val RequestFilterSaver = listSaver<RequestFilter, Any>(
             caseSensitive = values.getOrNull(13) as? Boolean ?: false,
             minDurationMs = bound(14), maxDurationMs = bound(15),
             minStatusCode = bound(16), maxStatusCode = bound(17),
+            hideUnknownTls = values.getOrNull(18) as? Boolean ?: false,
         )
     },
 )
@@ -170,8 +171,18 @@ fun AdvancedFilters(filter: RequestFilter, onApply: (RequestFilter) -> Unit, onC
                     Switch(checked = draft.onlyIssues, onCheckedChange = null)
                 }
             }
+            Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().toggleable(draft.hideUnknownTls, role = Role.Switch) {
+                        draft = draft.copy(hideUnknownTls = it)
+                    }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("隐藏未识别 TLS 原始记录", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    Switch(checked = draft.hideUnknownTls, onCheckedChange = null)
+                }
+            }
             FilterSection("协议") {
-                FilterChips(listOf("", "HTTP/1", "HTTP/2", "TLS"), { it.ifEmpty { "全部" } }, { it == draft.protocol }) {
+                FilterChips(listOf("", "HTTP/1", "HTTP/2", "WSS", "TLS"), { it.ifEmpty { "全部" } }, { it == draft.protocol }) {
                     draft = draft.copy(protocol = it)
                 }
             }

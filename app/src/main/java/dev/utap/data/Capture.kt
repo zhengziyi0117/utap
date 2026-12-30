@@ -7,7 +7,7 @@ enum class CaptureState { IDLE, STARTING, RUNNING, ERROR }
 
 data class CaptureConfig(
     val binary: String = "",
-    val library: String = "/apex/com.android.conscrypt/lib64/libssl.so",
+    val library: String = RootCapture.APEX_SSL_LIBRARY,
     val sslVersion: String = "",
     val pid: String = "",
     val targetPackage: String = "",
