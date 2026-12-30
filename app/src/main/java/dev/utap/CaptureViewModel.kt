@@ -1,7 +1,9 @@
 package dev.utap
 
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -28,6 +30,7 @@ data class UiState(
     val diagnostic: String = "",
     val config: CaptureConfig = CaptureConfig(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val dynamicColor: Boolean = true,
     val logTail: String = "",
     val testResult: String = "",
@@ -93,11 +96,15 @@ class CaptureController(private val app: Application) {
         }.getOrDefault(emptyList()),
         highlightRules = HighlightEngine.deserializeRules(prefs.getString("highlightRules", null) ?: "[]"),
         themeMode = loadThemeMode(),
+        appLanguage = AppLocaleManager.currentLanguage(app),
         dynamicColor = prefs.getBoolean("dynamicColor", true),
         autoPipWhileCapturing = prefs.getBoolean("autoPipWhileCapturing", false),
         autoLaunchTarget = prefs.getBoolean("autoLaunchTarget", false),
     ))
     val state = _state.asStateFlow()
+
+    private fun s(@StringRes id: Int, vararg args: Any): String =
+        AppLocaleManager.localizedContext(app).getString(id, *args)
 
     private val domainBlocker = DomainBlockManager()
     private val blockLock = Mutex()
@@ -257,6 +264,22 @@ class CaptureController(private val app: Application) {
         _state.update { it.copy(themeMode = mode) }
     }
 
+    fun refreshAppLanguage() {
+        val current = AppLocaleManager.currentLanguage(app)
+        AppLocaleManager.syncProcessLocale(app)
+        _state.update { it.copy(appLanguage = current) }
+    }
+
+    fun setAppLanguage(language: AppLanguage, activity: Activity?) {
+        AppLocaleManager.setLanguage(app, language, activity)
+        _state.update { it.copy(appLanguage = language) }
+        val snap = _state.value
+        if (!stopping && (snap.status == CaptureState.RUNNING || snap.status == CaptureState.STARTING)) {
+            val target = snap.config.targetLabel.ifBlank { snap.config.targetPackage }
+            CaptureService.updateNotification(app, snap.packets.size, snap.packets.sumOf { it.bytes }, target)
+        }
+    }
+
     fun setDynamicColor(enabled: Boolean) {
         prefs.edit { putBoolean("dynamicColor", enabled) }
         _state.update { it.copy(dynamicColor = enabled) }
@@ -289,7 +312,7 @@ class CaptureController(private val app: Application) {
         val pkg = _state.value.config.targetPackage
         if (pkg.isBlank()) return null
         return runCatching { app.packageManager.getApplicationInfo(pkg, 0).uid }
-            .getOrElse { throw IllegalStateException("无法获取目标应用 UID：$pkg", it) }
+            .getOrElse { throw IllegalStateException(s(R.string.vm_err_get_uid, pkg), it) }
     }
 
     fun saveBlockRules(rules: List<BlockRule>) {
@@ -300,7 +323,7 @@ class CaptureController(private val app: Application) {
     }
 
     fun addBlockDomain(rawDomain: String): Result<String> = runCatching {
-        require(BlockRuleCodec.isValidDomain(rawDomain)) { "无效域名" }
+        require(BlockRuleCodec.isValidDomain(rawDomain)) { s(R.string.vm_err_invalid_domain) }
         val domain = BlockRuleCodec.normalizeDomain(rawDomain)
         val rules = _state.value.blockRules
         val existing = rules.firstOrNull { BlockRuleCodec.normalizeDomain(it.domain) == domain }
@@ -320,7 +343,7 @@ class CaptureController(private val app: Application) {
 
     fun clearBlockRules() = updateFirewall(enable = false)
 
-    private fun updateFirewall(enable: Boolean, clearMessage: String = "已清理 UTAP_BLOCK 防火墙链") {
+    private fun updateFirewall(enable: Boolean, clearMessage: String = s(R.string.vm_block_cleared)) {
         blockRequested = enable
         val revision = ++blockRevision
         _state.update { it.copy(blockBusy = true) }
@@ -334,10 +357,10 @@ class CaptureController(private val app: Application) {
                         .fold({ report ->
                             active = report.activeRules > 0
                             report.summary
-                        }, { "拦截应用失败：${it.message}" })
+                        }, { s(R.string.vm_block_apply_failed, it.message.orEmpty()) })
                 } else {
                     runCatching { domainBlocker.clear().getOrThrow() }
-                        .fold({ clearMessage }, { "清理失败：${it.message}" })
+                        .fold({ clearMessage }, { s(R.string.vm_block_clear_failed, it.message.orEmpty()) })
                 }
                 if (revision == blockRevision) {
                     blockRequested = active
@@ -425,7 +448,7 @@ class CaptureController(private val app: Application) {
     }
 
     private fun storageError(e: Throwable) {
-        _state.update { it.copy(message = "本地存储操作失败：${e.message}") }
+        _state.update { it.copy(message = s(R.string.vm_storage_error, e.message.orEmpty())) }
     }
 
     private fun snapshotLive() = synchronized(storeLock) { packetStore.values.toList().asReversed() }
@@ -433,8 +456,8 @@ class CaptureController(private val app: Application) {
     private fun saveSnapshot(
         name: String?, targetLabel: String, targetPackage: String, packets: List<Packet>, autoSaved: Boolean, marks: Marks,
     ): CaptureSessionMeta {
-        require(packets.isNotEmpty()) { "没有可保存的报文" }
-        val title = name?.takeIf(String::isNotBlank) ?: "${targetLabel.ifBlank { targetPackage.ifBlank { "抓包" } }} · ${java.time.LocalDateTime.now().withNano(0)}"
+        require(packets.isNotEmpty()) { s(R.string.vm_no_packets_to_save) }
+        val title = name?.takeIf(String::isNotBlank) ?: "${targetLabel.ifBlank { targetPackage.ifBlank { s(R.string.vm_default_session_name) } }} · ${java.time.LocalDateTime.now().withNano(0)}"
         val meta = historyStore.saveSession(title, targetLabel, targetPackage, packets, autoSaved)
         saveMarks(meta.id, marks.retain(packets.map { it.id }.toSet()))
         refreshHistory()
@@ -460,7 +483,7 @@ class CaptureController(private val app: Application) {
     @WorkerThread
     fun openHistorySession(id: String): Result<Unit> = runCatching {
         synchronized(historyLock) {
-            val meta = historyStore.listSessions().find { it.id == id } ?: error("历史记录不存在")
+            val meta = historyStore.listSessions().find { it.id == id } ?: error(s(R.string.vm_history_not_found))
             showHistory(meta, historyStore.loadSessionPackets(id).getOrThrow())
         }
     }
@@ -572,21 +595,21 @@ class CaptureController(private val app: Application) {
     }
 
     fun inspect() = viewModelScope.launch {
-        _state.update { it.copy(diagnostic = "正在检查，请处理系统 Root 授权…") }
+        _state.update { it.copy(diagnostic = s(R.string.vm_inspecting)) }
         val result = runCatching { root.inspect(_state.value.config) }
-        _state.update { it.copy(diagnostic = result.getOrElse { e -> e.message ?: "设备检查失败" }) }
+        _state.update { it.copy(diagnostic = result.getOrElse { e -> e.message ?: s(R.string.vm_inspect_failed) }) }
     }
 
     fun relaunchTarget(onResult: (Result<Unit>) -> Unit = {}) {
         val pkg = _state.value.config.targetPackage
         if (pkg.isBlank()) {
-            onResult(Result.failure(IllegalStateException("请先选择目标应用")))
+            onResult(Result.failure(IllegalStateException(s(R.string.vm_select_target_first))))
             return
         }
         viewModelScope.launch {
             val res = root.relaunchApp(pkg)
-            res.onFailure { e -> log("冷重启目标应用失败：${e.message}") }
-            res.onSuccess { log("已冷重启并打开目标应用：$pkg") }
+            res.onFailure { e -> log(s(R.string.vm_log_relaunch_failed, e.message.orEmpty())) }
+            res.onSuccess { log(s(R.string.vm_log_relaunch_ok, pkg)) }
             onResult(res)
         }
     }
@@ -595,7 +618,7 @@ class CaptureController(private val app: Application) {
         return if (webInspector.running) {
             webInspector.stop()
             _state.update { it.copy(webInspectorRunning = false, webInspectorPort = 0, webInspectorToken = "", webInspectorHosts = emptyList()) }
-            Result.success("已关闭电脑协同面板")
+            Result.success(s(R.string.vm_web_stopped))
         } else {
             runCatching {
                 val (port, token) = webInspector.start()
@@ -604,7 +627,7 @@ class CaptureController(private val app: Application) {
                 val primaryHost = hosts.firstOrNull() ?: "127.0.0.1"
                 "http://$primaryHost:$port/?token=$token"
             }.onFailure { e ->
-                _state.update { it.copy(message = "无法启动电脑协同服务：${e.message}") }
+                _state.update { it.copy(message = s(R.string.vm_web_start_failed, e.message.orEmpty())) }
             }
         }
     }
@@ -622,7 +645,7 @@ class CaptureController(private val app: Application) {
         synchronized(attachedSet) { attachedSet.clear() }
         try { ContextCompat.startForegroundService(app, Intent(app, CaptureService::class.java)) }
         catch (e: Exception) {
-            _state.update { it.copy(status = CaptureState.ERROR, message = "无法启动抓包前台服务：${e.message}") }
+            _state.update { it.copy(status = CaptureState.ERROR, message = s(R.string.vm_fgs_start_failed, e.message.orEmpty())) }
             return
         }
         _state.update { it.copy(status = CaptureState.STARTING, message = "", logTail = "", attachedLibs = emptyList(), elapsed = 0, targetUid = lookupTargetUid(it.config.targetPackage)) }
@@ -654,7 +677,7 @@ class CaptureController(private val app: Application) {
                 if (_state.value.status == CaptureState.STARTING) {
                     stopping = true
                     root.stop()
-                    _state.update { it.copy(status = CaptureState.ERROR, message = "eCapture 启动超时，未收到探针就绪消息。请检查版本、动态库、内核和 SELinux 错误。") }
+                    _state.update { it.copy(status = CaptureState.ERROR, message = s(R.string.vm_start_timeout)) }
                     job?.cancel()
                 }
             }
@@ -680,11 +703,11 @@ class CaptureController(private val app: Application) {
                         }
                     }
                 }
-                if (!stopping) error("eCapture 已退出（$code）\n${synchronized(logs) { logs.joinToString("\n") }}")
+                if (!stopping) error(s(R.string.vm_exited, code, synchronized(logs) { logs.joinToString("\n") }))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!stopping) _state.update { it.copy(status = CaptureState.ERROR, message = (e.message ?: "启动失败") + "\n" + it.logTail.takeLast(3000)) }
+                if (!stopping) _state.update { it.copy(status = CaptureState.ERROR, message = (e.message ?: s(R.string.vm_start_failed)) + "\n" + it.logTail.takeLast(3000)) }
             } finally {
                 flush.cancel()
                 parser.flush()
@@ -726,13 +749,13 @@ class CaptureController(private val app: Application) {
     }
 
     fun stop() {
-        if (blockRequested) updateFirewall(enable = false, clearMessage = "已随停止抓包自动清理拦截链")
+        if (blockRequested) updateFirewall(enable = false, clearMessage = s(R.string.vm_block_auto_cleared))
         if (stopping) return
         if (_state.value.status !in listOf(CaptureState.RUNNING, CaptureState.STARTING)) return
         stopping = true
         clock?.cancel()
         viewModelScope.launch {
-            try { root.stop() } catch (e: Exception) { log("停止错误：${e.message}") }
+            try { root.stop() } catch (e: Exception) { log(s(R.string.vm_stop_error, e.message.orEmpty())) }
             job?.cancelAndJoin()
             app.stopService(Intent(app, CaptureService::class.java))
             val s = _state.value
@@ -755,11 +778,11 @@ class CaptureController(private val app: Application) {
 
     fun testRequest() = viewModelScope.launch {
         if (_state.value.status != CaptureState.RUNNING) {
-            _state.update { it.copy(testResult = "请先开始抓包，等待引擎就绪") }
+            _state.update { it.copy(testResult = s(R.string.vm_test_not_running)) }
             return@launch
         }
         val marker = "utap-" + java.util.UUID.randomUUID().toString()
-        _state.update { it.copy(testResult = "正在发送真实 HTTPS 请求：$marker") }
+        _state.update { it.copy(testResult = s(R.string.vm_test_sending, marker)) }
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val c = java.net.URL("https://example.com/?$marker").openConnection() as javax.net.ssl.HttpsURLConnection
@@ -769,10 +792,10 @@ class CaptureController(private val app: Application) {
                 try { val code = c.responseCode; c.inputStream.use { it.readBytes() }; code } finally { c.disconnect() }
             }
         }
-        _state.update { it.copy(testResult = result.fold({ code -> "HTTPS 返回 $code · $marker · 等待 eBPF 事件" }, { e -> "真实 HTTPS 请求失败：${e.message}" })) }
+        _state.update { it.copy(testResult = result.fold({ code -> s(R.string.vm_test_returned, code, marker) }, { e -> s(R.string.vm_test_failed, e.message.orEmpty()) })) }
         delay(1500)
         val matched = _state.value.packets.any { it.request.contains(marker) }
-        if (matched) _state.update { it.copy(testResult = "已通过 eBPF 捕获真实请求 · $marker") }
+        if (matched) _state.update { it.copy(testResult = s(R.string.vm_test_captured, marker)) }
     }
 
     fun exportHar(packets: List<Packet> = _state.value.activePackets()): String = HarExporter.export(packets, BuildConfig.VERSION_NAME)
@@ -810,6 +833,8 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     fun saveConfig(config: CaptureConfig) = controller.saveConfig(config)
     fun selectApp(packageName: String, label: String) = controller.selectApp(packageName, label)
     fun setThemeMode(mode: ThemeMode) = controller.setThemeMode(mode)
+    fun refreshAppLanguage() = controller.refreshAppLanguage()
+    fun setAppLanguage(language: AppLanguage, activity: Activity?) = controller.setAppLanguage(language, activity)
     fun setDynamicColor(enabled: Boolean) = controller.setDynamicColor(enabled)
     fun setAutoPipWhileCapturing(enabled: Boolean) = controller.setAutoPipWhileCapturing(enabled)
     fun setAutoLaunchTarget(enabled: Boolean) = controller.setAutoLaunchTarget(enabled)

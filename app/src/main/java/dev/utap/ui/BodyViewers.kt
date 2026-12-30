@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.utap.R
 import dev.utap.data.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -64,7 +67,7 @@ import java.io.ByteArrayInputStream
 @Composable internal fun FieldRows(fields: List<BodyPreview.Field>) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        if (fields.isEmpty()) SmallLabel("没有字段", Modifier.padding(vertical = 8.dp))
+        if (fields.isEmpty()) SmallLabel(stringResource(R.string.viewer_no_fields), Modifier.padding(vertical = 8.dp))
         fields.take(200).forEachIndexed { index, field ->
             if (index > 0) HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.5f))
             SelectionContainer {
@@ -74,7 +77,7 @@ import java.io.ByteArrayInputStream
                 }
             }
         }
-        if (fields.size > 200) SmallLabel("仅预览前 200 项", Modifier.padding(vertical = 8.dp))
+        if (fields.size > 200) SmallLabel(stringResource(R.string.viewer_fields_limit), Modifier.padding(vertical = 8.dp))
     }
 }
 
@@ -146,15 +149,20 @@ private fun expandTwoLevels(root: Any): Set<String> {
         visit(root, "$", "$", 0)
         visible to limited
     }
+    val copyValLabel = stringResource(R.string.viewer_copy_value)
+    val collapseNodeLabel = stringResource(R.string.viewer_collapse_node)
+    val expandNodeLabel = stringResource(R.string.viewer_expand_node)
+    val expandedState = stringResource(R.string.action_expanded)
+    val collapsedState = stringResource(R.string.action_collapsed)
     Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             rows.forEach { row ->
                 val open = row.path in expanded
                 val branch = jsonSize(row.value) > 0
                 val action = when {
-                    !branch -> "复制值"
-                    open -> "收起节点"
-                    else -> "展开节点"
+                    !branch -> copyValLabel
+                    open -> collapseNodeLabel
+                    else -> expandNodeLabel
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Row(
@@ -168,7 +176,7 @@ private fun expandTwoLevels(root: Any): Set<String> {
                                 }
                             }
                         }.semantics {
-                            if (branch) stateDescription = if (open) "已展开" else "已收起"
+                            if (branch) stateDescription = if (open) expandedState else collapsedState
                         }.padding(start = (minOf(row.depth, 8) * 12).dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
@@ -179,27 +187,28 @@ private fun expandTwoLevels(root: Any): Set<String> {
                     }
                     if (copiedPath == row.path) {
                         Surface(color = colors.secondaryContainer, shape = MaterialTheme.shapes.small) {
-                            Text("已复制", Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
+                            Text(stringResource(R.string.action_copied), Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
                         }
                     }
                     if (row.depth == 0 && hasExpandableChildren) {
                         TextButton(onClick = { expanded = expandTwoLevels(root) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text("展开", style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.action_expand), style = MaterialTheme.typography.labelMedium)
                         }
                         TextButton(onClick = { expanded = emptySet() }, enabled = open, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text("收起", style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.action_collapse), style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
             }
-            if (limited) SmallLabel("树预览已达上限，可切换文本查看")
+            if (limited) SmallLabel(stringResource(R.string.viewer_tree_limit))
         }
     }
 }
 
 @Composable private fun JsonRowText(row: JsonRow) {
     val colors = MaterialTheme.colorScheme
-    val styled = remember(row, colors.primary, colors.onSurface, colors.onSurfaceVariant) {
+    val truncatedHint = stringResource(R.string.viewer_value_truncated)
+    val styled = remember(row, colors.primary, colors.onSurface, colors.onSurfaceVariant, truncatedHint) {
         buildAnnotatedString {
             withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Medium)) { append(row.label) }
             append(": ")
@@ -212,7 +221,7 @@ private fun expandTwoLevels(root: Any): Set<String> {
             val ink = if (row.value is JSONObject || row.value is JSONArray) colors.onSurfaceVariant else colors.onSurface
             withStyle(SpanStyle(color = ink)) {
                 append(value.take(2000))
-                if (value.length > 2000) append("…（切换文本查看）")
+                if (value.length > 2000) append(truncatedHint)
             }
         }
     }
@@ -220,22 +229,23 @@ private fun expandTwoLevels(root: Any): Set<String> {
 }
 
 @Composable private fun RasterPreview(body: PreparedBody) {
+    val context = LocalContext.current
     var result by remember(body.bytes) {mutableStateOf<Pair<android.graphics.Bitmap?,String>?>(null)}
     LaunchedEffect(body.bytes) {
         result=withContext(Dispatchers.Default) {runCatching {
             val bounds=BitmapFactory.Options().apply {inJustDecodeBounds=true}
             BitmapFactory.decodeByteArray(body.bytes,0,body.bytes.size,bounds)
-            require(bounds.outWidth>0 && bounds.outHeight>0) {"图片头不完整或格式不支持"}
+            require(bounds.outWidth>0 && bounds.outHeight>0) { context.getString(R.string.viewer_img_bad_header) }
             var sample=1
             while(bounds.outWidth/sample>1600 || bounds.outHeight/sample>1600) sample*=2
-            val bitmap=BitmapFactory.decodeByteArray(body.bytes,0,body.bytes.size,BitmapFactory.Options().apply {inSampleSize=sample}) ?: error("图片数据不完整")
-            bitmap to "${bounds.outWidth} × ${bounds.outHeight}${if(body.mime=="image/gif") " · GIF 首帧" else ""}"
-        }.getOrElse {null to (it.message ?: "无法显示图片")} }
+            val bitmap=BitmapFactory.decodeByteArray(body.bytes,0,body.bytes.size,BitmapFactory.Options().apply {inSampleSize=sample}) ?: error(context.getString(R.string.viewer_img_incomplete))
+            bitmap to "${bounds.outWidth} × ${bounds.outHeight}${if(body.mime=="image/gif") context.getString(R.string.viewer_img_gif_frame) else ""}"
+        }.getOrElse {null to (it.message ?: context.getString(R.string.viewer_img_error))} }
     }
     result?.let {(bitmap,label) ->
         SmallLabel(label)
-        if(bitmap==null) {Text("图片预览失败；可切换 Hex 检查保留数据。",style=MaterialTheme.typography.bodySmall);return@let}
-        Image(bitmap.asImageBitmap(),"响应图片",Modifier.fillMaxWidth().height(280.dp).background(MaterialTheme.colorScheme.surfaceContainer),contentScale=ContentScale.Fit)
+        if(bitmap==null) {Text(stringResource(R.string.viewer_img_fail_hint),style=MaterialTheme.typography.bodySmall);return@let}
+        Image(bitmap.asImageBitmap(),stringResource(R.string.viewer_img_desc),Modifier.fillMaxWidth().height(280.dp).background(MaterialTheme.colorScheme.surfaceContainer),contentScale=ContentScale.Fit)
     } ?: LinearProgressIndicator(Modifier.fillMaxWidth())
 }
 
@@ -244,8 +254,8 @@ private fun expandTwoLevels(root: Any): Set<String> {
 @Composable private fun OfflineDocument(source: String,mime: String) {
     var render by remember(source) {mutableStateOf(false)}
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-        SmallLabel(if(render) "离线显示 · 外部资源不加载" else "源码预览",Modifier.weight(1f))
-        TextButton(onClick={render=!render}) {Text(if(render) "查看源码" else "离线渲染")}
+        SmallLabel(stringResource(if(render) R.string.viewer_offline_on else R.string.viewer_offline_off),Modifier.weight(1f))
+        TextButton(onClick={render=!render}) {Text(stringResource(if(render) R.string.viewer_view_source else R.string.viewer_render_offline))}
     }
     if(!render) {CodeBlock(source,"");return}
     AndroidView(modifier=Modifier.fillMaxWidth().height(360.dp),factory={context ->

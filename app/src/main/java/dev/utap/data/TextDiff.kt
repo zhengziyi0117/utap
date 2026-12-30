@@ -93,7 +93,7 @@ object TextDiff {
             val raw = try {
                 Base64.getDecoder().decode(encoded)
             } catch (_: IllegalArgumentException) {
-                return "Base64 正文无效\n$encoded"
+                return AppI18n.invalidBase64BodyDiff(encoded)
             }
             val prepared = BodyPreview.prepare(raw, headers, decoded)
             if (prepared.error.isNotEmpty()) return "${prepared.error}\n${prepared.text}"

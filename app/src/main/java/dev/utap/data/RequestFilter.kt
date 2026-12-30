@@ -2,8 +2,23 @@ package dev.utap.data
 
 import java.net.IDN
 
-enum class SearchArea(val label: String) { URL("URL / 应用"), HEADERS("请求头 / 响应头"), BODY("正文"), ALL("全部内容") }
-enum class RequestOrder(val label: String) { NEWEST("最新优先"), OLDEST("最早优先"), SIZE("流量最大") }
+enum class SearchArea {
+    URL, HEADERS, BODY, ALL;
+    val label: String get() = when (this) {
+        URL -> AppI18n.pick("URL / App", "URL / 应用", "URL / 應用程式", "URL / アプリ")
+        HEADERS -> AppI18n.pick("Headers", "请求头 / 响应头", "請求標頭 / 回應標頭", "ヘッダー")
+        BODY -> AppI18n.pick("Body", "正文", "內文", "本文")
+        ALL -> AppI18n.pick("All", "全部内容", "全部內容", "すべて")
+    }
+}
+enum class RequestOrder {
+    NEWEST, OLDEST, SIZE;
+    val label: String get() = when (this) {
+        NEWEST -> AppI18n.pick("Newest first", "最新优先", "最新優先", "新しい順")
+        OLDEST -> AppI18n.pick("Oldest first", "最早优先", "最舊優先", "古い順")
+        SIZE -> AppI18n.pick("Largest first", "流量最大", "流量最大", "サイズ順")
+    }
+}
 data class RequestFilter(
     val query: String="", val area: SearchArea=SearchArea.URL,
     val domains: Set<String> = emptySet(), val excluded: Set<String> = emptySet(), val subdomains: Boolean=false,
@@ -69,7 +84,7 @@ data class RequestFilter(
             val separator = preview.indexOf("\n\n")
             val start = separator + 2
             val sample = if (separator < 0) "" else preview.substring(start, minOf(start + 256, preview.length))
-            return if (noMime && sample.startsWith("二进制正文")) BodyKind.BINARY else BodyPreview.kind(headers, sample)
+            return if (noMime && AppI18n.isBinaryBodySample(sample)) BodyKind.BINARY else BodyPreview.kind(headers, sample)
         }
         fun responseKind(p: Packet)=contentKind(p.responseHeaders,p.responseBodyBase64,p.response)
         fun requestKind(p: Packet)=contentKind(p.requestHeaders,p.requestBodyBase64,p.request)

@@ -55,31 +55,31 @@ class RootCapture(private val context: Context) {
     private suspend fun keepCaptureAwake(onLine: (String) -> Unit) = withContext(Dispatchers.IO) {
         val p = rootProcess("cmd deviceidle tempwhitelist -d 300000 ${quote(context.packageName)}")
         try {
-            if(!p.waitFor(3, TimeUnit.SECONDS)) { p.destroy(); onLine("无法刷新临时省电豁免") }
-            else if(p.exitValue() != 0) onLine("临时省电豁免未生效：${p.inputStream.bufferedReader().readText().take(300)}")
+            if(!p.waitFor(3, TimeUnit.SECONDS)) { p.destroy(); onLine(AppI18n.rootBatteryExemptTimeout()) }
+            else if(p.exitValue() != 0) onLine(AppI18n.rootBatteryExemptFailed(p.inputStream.bufferedReader().readText().take(300)))
         } finally { p.destroy() }
     }
 
     suspend fun inspect(config: CaptureConfig): String = withContext(Dispatchers.IO) {
         val library = resolveLibraryPath(config.library, android.os.Build.VERSION.SDK_INT)
-        require(config.binary.startsWith('/') && library.startsWith('/')) { "引擎和 TLS 库必须使用绝对路径" }
+        require(config.binary.startsWith('/') && library.startsWith('/')) { AppI18n.rootAbsolutePathsRequired() }
         val p = rootProcess("id; uname -r; test -x ${quote(config.binary)} && echo BINARY_OK; test -r ${quote(library)} && echo LIBRARY_OK; test -r /sys/kernel/btf/vmlinux && echo BTF_OK; true")
         val output = StringBuilder()
         val reader = launch { p.inputStream.bufferedReader().useLines { lines -> lines.forEach { if(output.length < 8192) output.appendLine(it) } } }
         try {
-            if(!p.waitFor(25, TimeUnit.SECONDS)) error("Root 授权超时，请在 Root 管理器中允许 uTap")
+            if(!p.waitFor(25, TimeUnit.SECONDS)) error(AppI18n.rootAuthTimeout())
             reader.join()
-            check(output.contains("uid=0")) { "未获得 Root：$output" }
-            check(output.contains("BINARY_OK")) { "eCapture 不可执行：${config.binary}" }
-            check(output.contains("LIBRARY_OK")) { "TLS 库不可读取：$library" }
+            check(output.contains("uid=0")) { AppI18n.rootDenied(output.toString()) }
+            check(output.contains("BINARY_OK")) { AppI18n.rootBinaryNotExecutable(config.binary) }
+            check(output.contains("LIBRARY_OK")) { AppI18n.rootLibraryNotReadable(library) }
             nonCore = !output.contains("BTF_OK")
-            "Root：已授权\n内核：${output.lineSequence().drop(1).firstOrNull()}\neCapture：v2.11.0 · 可执行\nTLS 库：可读取\nBTF：${if(nonCore) "无，使用 non-CO-RE" else "可用，使用 CO-RE"}"
+            AppI18n.rootInspectSummary(output.lineSequence().drop(1).firstOrNull(), nonCore)
         } finally { p.destroy(); reader.cancel() }
     }
 
     suspend fun run(config: CaptureConfig, onChunk: (TlsChunk) -> Unit, onLine: (String) -> Unit): Int = withContext(Dispatchers.IO) {
         coroutineScope {
-            require(config.pid.isBlank() || config.pid.toIntOrNull()?.let { it > 0 } == true) { "PID 必须是正整数" }
+            require(config.pid.isBlank() || config.pid.toIntOrNull()?.let { it > 0 } == true) { AppI18n.rootInvalidPid() }
             val library = resolveLibraryPath(config.library, android.os.Build.VERSION.SDK_INT)
             pidFile.writeText("")
             keepCaptureAwake(onLine)
@@ -91,7 +91,7 @@ class RootCapture(private val context: Context) {
                 listOf("--ssl_version", sslVersion) + (if(targetUid!=null) listOf("--uid",targetUid.toString()) else emptyList()) +
                 (if(config.pid.isNotBlank()) listOf("--pid", config.pid) else emptyList())
             val command = "echo \$\$ > ${quote(pidFile.absolutePath)}; exec ${args.joinToString(" ", transform = ::quote)}"
-            onLine("启动内置 eCapture v2.11.0 · ${if(nonCore) "non-CO-RE" else "CO-RE"} · $sslVersion · $library")
+            onLine(AppI18n.rootLaunchingEngine(nonCore, sslVersion, library))
             val p = try { ProcessBuilder("su", "-c", command).start() } catch(e: Exception) { keepAlive.cancel(); throw e }
             process = p
             val discardPlaintext = launch(Dispatchers.IO) { p.inputStream.use { input -> val buffer = ByteArray(8192); while(isActive && input.read(buffer) >= 0) { } } }
@@ -113,10 +113,10 @@ class RootCapture(private val context: Context) {
                     val adapter = rootProcess("echo \$\$ > ${quote(apkPidFile.absolutePath)}; exec ${quote(helper.absolutePath)} --owner $pid --parent ${android.os.Process.myPid()}$extra")
                     apkProcess = adapter
                     try { adapter.inputStream.bufferedReader().useLines { lines -> lines.forEach { if(it.startsWith("{")) {
-                        if(it.contains("\"type\":\"gap\"")) onLine("CAPTURE_GAP：原生事件缓冲丢失，请重新开始抓包恢复压缩上下文")
-                        else runCatching { TlsChunk.parse(it)?.let(onChunk) }.onFailure { e -> onLine("TLS 解码错误：${e.message}") }
+                        if(it.contains("\"type\":\"gap\"")) onLine(AppI18n.rootCaptureGapLine())
+                        else runCatching { TlsChunk.parse(it)?.let(onChunk) }.onFailure { e -> onLine(AppI18n.rootTlsDecodeError(e.message)) }
                     } else onLine("APK TLS: $it") } }
-                        if(isActive && p.isAlive) { onLine("APK TLS: 连接采集器退出"); stop(); error("连接采集器退出，请查看日志") }
+                        if(isActive && p.isAlive) { onLine(AppI18n.rootCollectorExitedLog()); stop(); error(AppI18n.rootCollectorExitedError()) }
                     } finally { adapter.destroy() }
                 }
             }
@@ -138,16 +138,16 @@ class RootCapture(private val context: Context) {
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                             if(!opened.isCompleted) opened.completeExceptionally(t) else closed.complete(t)
                         }
-                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closed.complete(IllegalStateException("事件通道已关闭：$code $reason")) }
+                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closed.complete(IllegalStateException(AppI18n.rootEventChannelClosed(code, reason))) }
                     })
                     try { withTimeout(2000) { opened.await() }; subscribed = true }
                     catch(e: CancellationException) { if(!isActive) throw e; socket?.cancel(); delay(200) }
-                    catch(e: Exception) { if(attempts++ % 20 == 0) onLine("等待事件通道：${e.message}"); socket?.cancel(); delay(200) }
+                    catch(e: Exception) { if(attempts++ % 20 == 0) onLine(AppI18n.rootWaitingEventChannel(e.message)); socket?.cancel(); delay(200) }
                     if(subscribed) {
                         onLine("ECAPTURE_CHANNEL_READY")
                         while(isActive && p.isAlive && !closed.isCompleted) delay(100)
                         if(isActive && p.isAlive && closed.isCompleted) {
-                            val message = "eCapture 事件通道中断：${closed.await().message}"
+                            val message = AppI18n.rootEventChannelInterrupted(closed.await().message)
                             onLine(message)
                             withContext(NonCancellable) { stop() }
                             error(message)
@@ -200,10 +200,10 @@ class RootCapture(private val context: Context) {
     /** Force-stops and relaunches the target app via Root so fresh HTTP/2 connections establish clean HPACK state. */
     suspend fun relaunchApp(packageName: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            require(packageName.matches(Regex("^[a-zA-Z0-9._]+$"))) { "无效包名：$packageName" }
+            require(packageName.matches(Regex("^[a-zA-Z0-9._]+$"))) { AppI18n.rootInvalidPackageName(packageName) }
             val stopProc = rootProcess("am force-stop ${quote(packageName)}")
             try {
-                if (!stopProc.waitFor(5, TimeUnit.SECONDS)) error("停止目标应用超时")
+                if (!stopProc.waitFor(5, TimeUnit.SECONDS)) error(AppI18n.rootStopAppTimeout())
             } finally { stopProc.destroy() }
             delay(250)
             val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
@@ -213,7 +213,7 @@ class RootCapture(private val context: Context) {
             } else {
                 val startProc = rootProcess("monkey -p ${quote(packageName)} -c android.intent.category.LAUNCHER 1")
                 try {
-                    if (!startProc.waitFor(5, TimeUnit.SECONDS) || startProc.exitValue() != 0) error("无法启动目标应用")
+                    if (!startProc.waitFor(5, TimeUnit.SECONDS) || startProc.exitValue() != 0) error(AppI18n.rootStartAppFailed())
                 } finally { startProc.destroy() }
             }
         }

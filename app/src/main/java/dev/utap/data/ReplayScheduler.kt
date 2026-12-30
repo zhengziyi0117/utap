@@ -21,8 +21,15 @@ import kotlin.random.nextLong
 data class RepeatConfig(val count: Int = 5, val intervalMs: Long = 1000L,
     val randomJitterMs: Long = 0L, val initialDelayMs: Long = 0L)
 
-enum class ReplayTaskStatus(val label: String) {
-    RUNNING("运行中"), PAUSED("已暂停"), COMPLETED("已完成"), CANCELLED("已取消")
+enum class ReplayTaskStatus {
+    RUNNING, PAUSED, COMPLETED, CANCELLED;
+
+    val label: String get() = when (this) {
+        RUNNING -> AppI18n.pick("Running", "运行中", "執行中", "実行中")
+        PAUSED -> AppI18n.pick("Paused", "已暂停", "已暫停", "一時停止")
+        COMPLETED -> AppI18n.pick("Completed", "已完成", "已完成", "完了")
+        CANCELLED -> AppI18n.pick("Cancelled", "已取消", "已取消", "キャンセル")
+    }
 }
 
 data class ReplayTaskState(val id: String, val title: String, val request: ReplayRequest, val config: RepeatConfig,
@@ -48,8 +55,8 @@ class ReplayTaskManager(private val scope: CoroutineScope,
     }
 
     fun startTask(title: String, request: ReplayRequest, options: ReplayOptions, config: RepeatConfig): String {
-        require(config.count >= 1) { "重复次数至少为 1" }
-        require(config.intervalMs >= 0 && config.randomJitterMs >= 0 && config.initialDelayMs >= 0) { "延迟不能为负数" }
+        require(config.count >= 1) { AppI18n.replayRepeatMinOne() }
+        require(config.intervalMs >= 0 && config.randomJitterMs >= 0 && config.initialDelayMs >= 0) { AppI18n.replayNegativeDelay() }
         val actual = config.copy(count = config.count.coerceAtMost(1000))
         val id = UUID.randomUUID().toString()
         val paused = MutableStateFlow(false)

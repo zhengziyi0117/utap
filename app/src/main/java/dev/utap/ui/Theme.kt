@@ -20,10 +20,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.utap.data.AppI18n
 import dev.utap.data.HighlightColor
 
-enum class ThemeMode(val label: String) {
-    SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色")
+enum class ThemeMode {
+    SYSTEM, LIGHT, DARK;
+    val label: String get() = when (this) {
+        SYSTEM -> AppI18n.pick("System", "跟随系统", "跟隨系統", "システム")
+        LIGHT -> AppI18n.pick("Light", "浅色", "淺色", "ライト")
+        DARK -> AppI18n.pick("Dark", "深色", "深色", "ダーク")
+    }
 }
 
 @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.S)

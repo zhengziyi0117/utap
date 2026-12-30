@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.core.graphics.createBitmap
 import dev.utap.CaptureViewModel
+import dev.utap.R
 import dev.utap.UiState
 import dev.utap.data.*
 import kotlinx.coroutines.Dispatchers
@@ -195,7 +197,7 @@ internal fun drawableToSquareBitmap(drawable: Drawable, sizePx: Int = 96): Image
         if (!compact) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             SmallLabel("-40s")
             SmallLabel("-20s")
-            SmallLabel("现在")
+            SmallLabel(stringResource(R.string.common_now))
         }
     }
 }
@@ -284,6 +286,9 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
     val textModifier = if (dimmedAsRead) Modifier.alpha(.60f) else Modifier
     val thumbnail = rememberResponseThumbnail(packet)
     val kindLabel = shortKindLabel(RequestFilter.responseKind(packet) ?: RequestFilter.requestKind(packet))
+    val shownHost = displayHost(packet.host)
+    val shownPath = displayPath(packet.path)
+    val shownApp = displayAppName(packet)
     Box {
         Row(
             Modifier.fillMaxWidth()
@@ -297,7 +302,7 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
                 }
                 .combinedClickable(
                     onClick = if (multiSelectMode) onToggleCheck ?: onClick else onClick,
-                    onLongClickLabel = "请求快捷操作",
+                    onLongClickLabel = stringResource(R.string.packet_quick_actions),
                     hapticFeedbackEnabled = false,
                     onLongClick = if (menuEnabled) ({
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -309,32 +314,32 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (multiSelectMode) Checkbox(checked = checked, onCheckedChange = null)
-            else AppAvatar(packet.app, size = 36.dp, packageName = packet.packageName)
+            else AppAvatar(shownApp, size = 36.dp, packageName = packet.packageName)
             Column(textModifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(packet.host, Modifier.weight(1f, fill = false), style = typography.titleSmall,
+                    Text(shownHost, Modifier.weight(1f, fill = false), style = typography.titleSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (isFavorited) Icon(Icons.Filled.Star, "已收藏", Modifier.size(14.dp), tint = LocalUTapColors.current.warning)
+                    if (isFavorited) Icon(Icons.Filled.Star, stringResource(R.string.packet_favorited), Modifier.size(14.dp), tint = LocalUTapColors.current.warning)
                     if (RequestFilter.hasIssue(packet)) {
-                        Icon(Icons.Outlined.WarningAmber, "请求异常", Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
+                        Icon(Icons.Outlined.WarningAmber, stringResource(R.string.packet_issue), Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Tag(packet.method, methodColor(packet.method))
-                    Text(packet.path.substringBefore('?') + if ('?' in packet.path) "?…" else "",
+                    Text(shownPath.substringBefore('?') + if ('?' in shownPath) "?…" else "",
                         style = typography.bodySmall.copy(fontFamily = Mono), color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (thumbnail != null) {
-                Image(thumbnail, "响应缩略图", Modifier.size(34.dp).clip(MaterialTheme.shapes.extraSmall),
+                Image(thumbnail, stringResource(R.string.packet_response_thumb), Modifier.size(34.dp).clip(MaterialTheme.shapes.extraSmall),
                     contentScale = ContentScale.Crop)
             }
             Column(textModifier.widthIn(max = if (wide) 152.dp else 128.dp),
                 horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     kindLabel?.let { Tag(it, TagTone.Neutral) }
-                    packet.status?.let { Tag(it.toString(), statusColor(it)) } ?: Tag(packet.direction)
+                    packet.status?.let { Tag(it.toString(), statusColor(it)) } ?: Tag(displayDirection(packet.direction))
                 }
                 SmallLabel(buildString {
                     append(formatBytes(packet.bytes))
@@ -347,7 +352,7 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
             val dismiss = { menuExpanded = false }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = dismiss) {
                 onToggleFavorite?.let {
-                    ActionMenuItem(if (isFavorited) "取消收藏" else "收藏请求",
+                    ActionMenuItem(stringResource(if (isFavorited) R.string.packet_unfavorite else R.string.packet_favorite),
                         if (isFavorited) Icons.Filled.Star else Icons.Outlined.StarOutline, dismiss, onClick = it)
                 }
                 onSetHighlight?.let { setColor ->
@@ -355,26 +360,27 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
                         verticalAlignment = Alignment.CenterVertically) {
                         HighlightColor.entries.forEach { color ->
                             val stripe = highlightStripeAndTint(color).first
+                            val colorDesc = stringResource(color.labelRes())
                             val border = if (highlight == color) Modifier.border(1.dp, colors.onSurface, CircleShape) else Modifier
                             Box(Modifier.size(22.dp).clip(CircleShape).background(stripe).then(border)
                                 .clickable { dismiss(); setColor(color) }
-                                .semantics { contentDescription = color.label })
+                                .semantics { contentDescription = colorDesc })
                         }
                         IconButton(onClick = { dismiss(); setColor(null) }) {
-                            Icon(Icons.Outlined.FormatColorReset, "清除高亮", Modifier.size(20.dp))
+                            Icon(Icons.Outlined.FormatColorReset, stringResource(R.string.packet_clear_highlight), Modifier.size(20.dp))
                         }
                     }
                 }
-                onReplay?.let { ActionMenuItem("编辑重发", Icons.Outlined.Replay, dismiss, onClick = it) }
-                onCopyUrl?.let { ActionMenuItem("复制 URL", Icons.Outlined.Link, dismiss, onClick = it) }
-                onCopyCurl?.let { ActionMenuItem("复制 cURL", Icons.Outlined.Terminal, dismiss, onClick = it) }
+                onReplay?.let { ActionMenuItem(stringResource(R.string.packet_edit_replay), Icons.Outlined.Replay, dismiss, onClick = it) }
+                onCopyUrl?.let { ActionMenuItem(stringResource(R.string.packet_copy_url), Icons.Outlined.Link, dismiss, onClick = it) }
+                onCopyCurl?.let { ActionMenuItem(stringResource(R.string.packet_copy_curl), Icons.Outlined.Terminal, dismiss, onClick = it) }
                 if ((hasRequestActions || hasMarkActions) && hasDomainActions) HorizontalDivider()
-                onOnlyDomain?.let { ActionMenuItem("只看此域名", Icons.Outlined.FilterAlt, dismiss, onClick = it) }
-                onExcludeDomain?.let { ActionMenuItem("排除此域名", Icons.Outlined.Block, dismiss, onClick = it) }
-                onBlockDomain?.let { ActionMenuItem("拦截屏蔽此域名", Icons.Outlined.GppBad, dismiss, onClick = it) }
+                onOnlyDomain?.let { ActionMenuItem(stringResource(R.string.packet_only_domain), Icons.Outlined.FilterAlt, dismiss, onClick = it) }
+                onExcludeDomain?.let { ActionMenuItem(stringResource(R.string.packet_exclude_domain), Icons.Outlined.Block, dismiss, onClick = it) }
+                onBlockDomain?.let { ActionMenuItem(stringResource(R.string.packet_block_domain), Icons.Outlined.GppBad, dismiss, onClick = it) }
                 if (hasSelectionActions && (hasMarkActions || hasRequestActions || hasDomainActions)) HorizontalDivider()
-                onEnterMultiSelect?.let { ActionMenuItem("多选", Icons.Outlined.CheckBox, dismiss, onClick = it) }
-                onDelete?.let { ActionMenuItem("删除", Icons.Outlined.DeleteOutline, dismiss, onClick = it) }
+                onEnterMultiSelect?.let { ActionMenuItem(stringResource(R.string.menu_multi_select), Icons.Outlined.CheckBox, dismiss, onClick = it) }
+                onDelete?.let { ActionMenuItem(stringResource(R.string.action_delete), Icons.Outlined.DeleteOutline, dismiss, onClick = it) }
             }
         }
     }
@@ -384,12 +390,13 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
     val result = remember(text) { QrCodeEncoder.encode(text) }
     val matrix = result.getOrNull()
     if (matrix == null) {
-        Text(result.exceptionOrNull()?.message ?: "二维码生成失败", modifier,
+        Text(result.exceptionOrNull()?.message ?: stringResource(R.string.qr_gen_failed), modifier,
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         return
     }
+    val qrDesc = stringResource(R.string.qr_content_desc)
     Surface(modifier = modifier, shape = RoundedCornerShape(8.dp), color = Color.White) {
-        Canvas(Modifier.size(size).semantics { contentDescription = "二维码" }) {
+        Canvas(Modifier.size(size).semantics { contentDescription = qrDesc }) {
             val module = (this.size.minDimension / (matrix.size + 8)).toInt()
             val left = ((this.size.width - module * matrix.size) / 2).toInt()
             val top = ((this.size.height - module * matrix.size) / 2).toInt()
@@ -422,6 +429,7 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
             copied = label
         }
     }
+    val inspectorTitle = stringResource(R.string.inspector_title)
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -432,9 +440,9 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("电脑大屏协同", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text(inspectorTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 Switch(checked = state.webInspectorRunning, onCheckedChange = { vm.toggleWebInspector() },
-                    modifier = Modifier.semantics { contentDescription = "电脑大屏协同" })
+                    modifier = Modifier.semantics { contentDescription = inspectorTitle })
             }
             if (state.webInspectorRunning) {
                 val port = state.webInspectorPort
@@ -443,16 +451,17 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
                     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SmallLabel("访问口令")
+                            SmallLabel(stringResource(R.string.inspector_token))
                             SelectionContainer {
                                 Text(token, Modifier.horizontalScroll(rememberScrollState()), maxLines = 1,
                                     style = MaterialTheme.typography.headlineMedium.copy(fontFamily = Mono, letterSpacing = 3.sp))
                             }
                         }
-                        val usbAddressLabel = "USB 浏览器地址"
+                        val usbAddressLabel = stringResource(R.string.inspector_usb_addr)
+                        val copyUsbDesc = stringResource(R.string.inspector_copy_usb_desc, port)
                         Surface(
                             onClick = { copy(usbAddressLabel, "http://127.0.0.1:$port/?token=$token") },
-                            modifier = Modifier.semantics { contentDescription = "复制 USB 浏览器地址，端口 $port" },
+                            modifier = Modifier.semantics { contentDescription = copyUsbDesc },
                             color = colors.secondaryContainer, shape = CircleShape,
                         ) {
                             Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -465,25 +474,27 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
                 }
                 Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
                     Column {
+                        val lanLabel = stringResource(R.string.inspector_lan_label)
+                        val adbLabel = stringResource(R.string.inspector_adb_label)
                         state.webInspectorHosts.firstOrNull()?.let { host ->
                             val lanUrl = "http://$host:$port/?token=$token"
                             Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 QrCodeView(lanUrl, size = 164.dp)
-                                SmallLabel("同局域网扫码直连电脑/平板浏览器")
+                                SmallLabel(stringResource(R.string.inspector_lan_hint))
                             }
-                            InspectorCopyRow("局域网直连", lanUrl, copied == "局域网直连") { copy("局域网直连", lanUrl) }
+                            InspectorCopyRow(lanLabel, lanUrl, copied == lanLabel) { copy(lanLabel, lanUrl) }
                             HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant.copy(alpha = 0.5f))
                         }
                         val command = "adb forward tcp:$port tcp:$port"
-                        InspectorCopyRow("USB ADB 转发", command, copied == "USB ADB 转发") { copy("USB ADB 转发", command) }
+                        InspectorCopyRow(adbLabel, command, copied == adbLabel) { copy(adbLabel, command) }
                     }
                 }
             } else {
-                Text("局域网或 USB 连接电脑浏览器查看流量、搜索与导出 HAR",
+                Text(stringResource(R.string.inspector_idle_desc),
                     style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 FilledTonalButton(onClick = { vm.toggleWebInspector() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                    Text("开启协同")
+                    Text(stringResource(R.string.inspector_start))
                 }
             }
         }
@@ -501,7 +512,8 @@ internal fun shortKindLabel(kind: BodyKind?): String? = when (kind) {
         }
         IconButton(onClick = onCopy) {
             Icon(if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                if (copied) "已复制$title" else "复制$title", Modifier.size(20.dp))
+                if (copied) stringResource(R.string.action_copied_label, title) else stringResource(R.string.action_copy_label, title),
+                Modifier.size(20.dp))
         }
     }
 }

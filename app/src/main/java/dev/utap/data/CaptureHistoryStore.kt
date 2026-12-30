@@ -8,8 +8,15 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-enum class HistoryRetention(val label: String, val days: Int) {
-    MANUAL("手动保存", 0), DAYS_7("自动保留 7 天", 7), DAYS_30("自动保留 30 天", 30), FOREVER("自动永久保留", -1)
+enum class HistoryRetention(val days: Int) {
+    MANUAL(0), DAYS_7(7), DAYS_30(30), FOREVER(-1);
+
+    val label: String get() = when (this) {
+        MANUAL -> AppI18n.pick("Manual only", "手动保存", "手動儲存", "手動保存")
+        DAYS_7 -> AppI18n.pick("Keep 7 days", "自动保留 7 天", "自動保留 7 天", "7 日間保持")
+        DAYS_30 -> AppI18n.pick("Keep 30 days", "自动保留 30 天", "自動保留 30 天", "30 日間保持")
+        FOREVER -> AppI18n.pick("Keep forever", "自动永久保留", "自動永久保留", "無期限保持")
+    }
 }
 
 data class CaptureSessionMeta(
@@ -45,7 +52,7 @@ class CaptureHistoryStore(private val baseDir: File) {
     private val stagedPackets = File(baseDir, ".pending-packets")
 
     private fun packetFile(id: String): File {
-        require(id.matches(Regex("[a-zA-Z0-9_-]+"))) { "历史记录 ID 无效" }
+        require(id.matches(Regex("[a-zA-Z0-9_-]+"))) { AppI18n.historyInvalidId() }
         return File(baseDir, "session_$id.json")
     }
 
@@ -102,13 +109,13 @@ class CaptureHistoryStore(private val baseDir: File) {
         autoSaved: Boolean, existingId: String? = null,
     ): CaptureSessionMeta = synchronized(lock) {
         val sessions = readIndex()
-        val old = existingId?.let { id -> sessions.firstOrNull { it.id == id } ?: error("历史记录不存在") }
+        val old = existingId?.let { id -> sessions.firstOrNull { it.id == id } ?: error(AppI18n.historyNotFound()) }
         val now = System.currentTimeMillis()
         val meta = CaptureSessionMeta(old?.id ?: UUID.randomUUID().toString(), name, old?.createdAtMs ?: now, now,
             targetLabel, targetPackage, packets.size, packets.sumOf { it.bytes }, autoSaved)
         val others = sessions.filterNot { it.id == meta.id }
         val removed = if (others.size >= MAX_SESSIONS) {
-            listOf(others.lastOrNull { it.autoSaved }?.id ?: error("历史记录已满，请先删除手动保存的记录"))
+            listOf(others.lastOrNull { it.autoSaved }?.id ?: error(AppI18n.historyFull()))
         } else emptyList()
         packetFile(meta.id) // Validate before publishing the transaction.
         stagedPackets.writeAtomically {
@@ -125,7 +132,7 @@ class CaptureHistoryStore(private val baseDir: File) {
 
     fun loadSessionPackets(id: String): Result<List<Packet>> = runCatching {
         synchronized(lock) {
-            check(readIndex().any { it.id == id }) { "历史记录不存在" }
+            check(readIndex().any { it.id == id }) { AppI18n.historyNotFound() }
             PacketJsonCodec.decodeAll(parseJsonObject(packetFile(id).readText()).getJSONArray("events"))
         }
     }

@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import dev.utap.R
 import dev.utap.*
 import dev.utap.data.*
 
@@ -164,24 +166,24 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Outlined.History, null, Modifier.size(18.dp))
-                                Text("历史会话 · ${activeHistorySession.name}", Modifier.weight(1f),
+                                Text(stringResource(R.string.capture_history_banner, activeHistorySession.name), Modifier.weight(1f),
                                     style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                TextButton(onClick = onExitHistory) { Text("返回实时") }
+                                TextButton(onClick = onExitHistory) { Text(stringResource(R.string.capture_back_to_live)) }
                             }
                         }
                     }
                     CaptureSearch(criteria, onCriteria, onAdvanced = { advanced = true })
                     if (criteria.useRegex && criteria.query.isNotBlank() && criteria.regexError.isNotBlank()) {
-                        Text("正则无效：${criteria.regexError}", color = colors.error, style = MaterialTheme.typography.labelSmall,
+                        Text(stringResource(R.string.common_invalid_regex_detail, criteria.regexError), color = colors.error, style = MaterialTheme.typography.labelSmall,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        listOf("全部请求", "域名列表").forEachIndexed { index, label ->
+                        listOf(R.string.capture_seg_all, R.string.capture_seg_domains).forEachIndexed { index, labelRes ->
                             val grouped = index == 1
                             SegmentedButton(selected = groupByDomain == grouped, onClick = {
                                 if (groupByDomain == grouped) scope.launch { listState.animateScrollToItem(0) }
                                 else groupByDomain = grouped
-                            }, shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
+                            }, shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                     }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -193,35 +195,38 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                                 selected = true, onClick = { onCriteria(criteria.copy(app = "")) },
                                 modifier = Modifier.widthIn(max = 200.dp),
                                 label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                trailingIcon = { Icon(Icons.Outlined.Close, "清除应用筛选", Modifier.requiredSize(16.dp)) },
+                                trailingIcon = { Icon(Icons.Outlined.Close, stringResource(R.string.capture_clear_app_filter), Modifier.requiredSize(16.dp)) },
                             )
                         }
                         val domainCount = criteria.domains.size + criteria.excluded.size
                         FilterChip(domainCount > 0, { domainPicker = true },
-                            label = { Text(if (domainCount > 0) "域名 · $domainCount" else "域名") })
+                            label = { Text(if (domainCount > 0) stringResource(R.string.capture_filter_domain_count, domainCount) else stringResource(R.string.capture_filter_domain)) })
                         FilterChip(criteria.protocol == "HTTP/2",
                             { onCriteria(criteria.copy(protocol = if (criteria.protocol == "HTTP/2") "" else "HTTP/2")) },
                             label = { Text("HTTP/2") })
                         FilterChip(BodyKind.JSON in criteria.kinds,
                             { onCriteria(criteria.copy(kinds = if (BodyKind.JSON in criteria.kinds) criteria.kinds - BodyKind.JSON else criteria.kinds + BodyKind.JSON)) },
                             label = { Text("JSON") })
-                        FilterChip(criteria.onlyIssues, { onCriteria(criteria.copy(onlyIssues = !criteria.onlyIssues)) }, label = { Text("异常") })
+                        FilterChip(criteria.onlyIssues, { onCriteria(criteria.copy(onlyIssues = !criteria.onlyIssues)) }, label = { Text(stringResource(R.string.capture_filter_issues)) })
                         val opaqueTlsCount = remember(source) { source.count(RequestFilter::isOpaqueTls) }
                         FilterChip(
                             selected = criteria.hideUnknownTls,
                             onClick = { onCriteria(criteria.copy(hideUnknownTls = !criteria.hideUnknownTls)) },
-                            label = { Text(if (opaqueTlsCount > 0) "隐藏原始 TLS · $opaqueTlsCount" else "隐藏原始 TLS") },
+                            label = {
+                                Text(if (opaqueTlsCount > 0) stringResource(R.string.capture_filter_hide_tls_count, opaqueTlsCount)
+                                    else stringResource(R.string.capture_filter_hide_tls))
+                            },
                         )
-                        if (criteria != RequestFilter()) TextButton(onClick = { onCriteria(RequestFilter()) }) { Text("重置") }
+                        if (criteria != RequestFilter()) TextButton(onClick = { onCriteria(RequestFilter()) }) { Text(stringResource(R.string.action_reset)) }
                     }
                     if (multiSelectMode) {
                         Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(14.dp)) {
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelLarge)
+                                Text(stringResource(R.string.capture_selected_count, selectedIds.size), style = MaterialTheme.typography.labelLarge)
                                 val allSelected = visibleIds.isNotEmpty() && selectedIds == visibleIds
                                 TextButton(onClick = { selectedIds = if (allSelected) emptySet() else visibleIds }) {
-                                    Text(if (allSelected) "清除选择" else "全选")
+                                    Text(stringResource(if (allSelected) R.string.action_clear_selection else R.string.action_select_all))
                                 }
                                 if (onComparePackets != null && selectedIds.size == 2) {
                                     FilledTonalButton(onClick = {
@@ -230,37 +235,41 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
                                             onComparePackets(pair[0], pair[1])
                                             finishSelection()
                                         }
-                                    }) { Text("对比") }
+                                    }) { Text(stringResource(R.string.action_compare)) }
                                 }
                                 IconButton(enabled = selectedIds.isNotEmpty() && !preparingExport, onClick = {
                                     onExportPackets(filtered.filter { it.id in selectedIds }, ExportFormat.HAR)
-                                }) { Icon(Icons.Outlined.FileDownload, "导出所选 HAR") }
+                                }) { Icon(Icons.Outlined.FileDownload, stringResource(R.string.capture_export_selected_har)) }
                                 IconButton(enabled = selectedIds.isNotEmpty(), onClick = {
                                     onDeletePackets(selectedIds)
                                     finishSelection()
-                                }) { Icon(Icons.Outlined.DeleteOutline, "删除所选请求") }
-                                TextButton(onClick = ::finishSelection) { Text("完成") }
+                                }) { Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.capture_delete_selected)) }
+                                TextButton(onClick = ::finishSelection) { Text(stringResource(R.string.action_done)) }
                             }
                         }
                     } else Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SmallLabel("${filtered.size} 条 · ${formatBytes(totalBytes)}${if (paused) " · 已暂停" else ""}", Modifier.weight(1f), maxLines = 1)
+                        val sizeText = formatBytes(totalBytes)
+                        SmallLabel(
+                            stringResource(if (paused) R.string.capture_summary_paused else R.string.capture_summary_count, filtered.size, sizeText),
+                            Modifier.weight(1f), maxLines = 1,
+                        )
                         val action = Modifier.size(width = 48.dp, height = 32.dp)
                         IconButton(onClick = onTogglePause, enabled = activeHistorySession == null, modifier = action) {
                             Icon(if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
-                                if (paused) "恢复实时显示" else "暂停实时显示", Modifier.requiredSize(20.dp))
+                                stringResource(if (paused) R.string.menu_resume_live else R.string.menu_pause_live), Modifier.requiredSize(20.dp))
                         }
                         Box {
                             IconButton(onClick = { exportMenu = true }, enabled = filtered.isNotEmpty() && !preparingExport, modifier = action) {
                                 if (preparingExport) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Outlined.FileDownload, "导出筛选结果", Modifier.requiredSize(20.dp))
+                                else Icon(Icons.Outlined.FileDownload, stringResource(R.string.capture_export_filtered), Modifier.requiredSize(20.dp))
                             }
                             DropdownMenu(expanded = exportMenu, onDismissRequest = { exportMenu = false }) {
-                                DropdownMenuItem(text = { Text("导出 HAR 1.2") }, onClick = { exportMenu = false; onExport(ExportFormat.HAR) })
-                                DropdownMenuItem(text = { Text("导出 JSON") }, onClick = { exportMenu = false; onExport(ExportFormat.JSON) })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_export_har)) }, onClick = { exportMenu = false; onExport(ExportFormat.HAR) })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_export_json)) }, onClick = { exportMenu = false; onExport(ExportFormat.JSON) })
                             }
                         }
                         IconButton(onClick = onClear, enabled = activeHistorySession == null && source.isNotEmpty(), modifier = action) {
-                            Icon(Icons.Outlined.DeleteOutline, "清空记录", Modifier.requiredSize(20.dp))
+                            Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.clear_dialog_confirm), Modifier.requiredSize(20.dp))
                         }
                     }
                 }
@@ -269,14 +278,14 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
         if (filtered.isEmpty()) item {
             EmptyState(
                 Icons.AutoMirrored.Outlined.ManageSearch,
-                if (source.isEmpty()) "暂无抓包记录" else "暂无匹配记录",
-                when {
-                    source.isNotEmpty() -> "试试其他关键词，或重置筛选"
-                    activeHistorySession != null -> "此历史会话没有请求"
-                    paused -> "恢复实时显示以查看新记录"
-                    captureActive -> "操作目标应用以产生请求"
-                    else -> "点击右下角「开始抓包」"
-                },
+                stringResource(if (source.isEmpty()) R.string.capture_empty_title else R.string.capture_empty_filtered_title),
+                stringResource(when {
+                    source.isNotEmpty() -> R.string.capture_empty_filtered_desc
+                    activeHistorySession != null -> R.string.capture_empty_history_desc
+                    paused -> R.string.capture_empty_paused_desc
+                    captureActive -> R.string.capture_empty_active_desc
+                    else -> R.string.capture_empty_idle_desc
+                }),
             )
         }
         if (groupByDomain) {
@@ -298,18 +307,20 @@ private val SelectedIdsSaver = listSaver<Set<Long>, Long>(save = { it.toList() }
 ) {
     val first = group.rows.first()
     val colors = MaterialTheme.colorScheme
+    val clickLabel = stringResource(if (expanded) R.string.capture_collapse_domain else R.string.capture_expand_domain)
+    val stateDesc = stringResource(if (expanded) R.string.action_expanded else R.string.action_collapsed)
     Row(
-        modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (expanded) "收起域名" else "展开域名", onClick = onClick)
-            .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+        modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = clickLabel, onClick = onClick)
+            .semantics { stateDescription = stateDesc }
             .padding(horizontal = margin, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AppAvatar(first.app, 32.dp, first.packageName)
+        AppAvatar(displayAppName(first), 32.dp, first.packageName)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(first.host.ifBlank { "未知目标" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(displayHost(first.host), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SmallLabel("${group.rows.size} 条 · ${formatBytes(group.bytes)}", maxLines = 1)
-                if (group.hasIssues) Icon(Icons.Outlined.WarningAmber, "含异常请求", Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
+                SmallLabel(stringResource(R.string.capture_summary_count, group.rows.size, formatBytes(group.bytes)), maxLines = 1)
+                if (group.hasIssues) Icon(Icons.Outlined.WarningAmber, stringResource(R.string.capture_domain_has_issues), Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
             }
         }
         Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
@@ -332,7 +343,8 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
 
 @Composable private fun CaptureSearch(criteria: RequestFilter, onCriteria: (RequestFilter) -> Unit, onAdvanced: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val placeholder = if (criteria.area == SearchArea.URL) "搜索域名、路径或应用" else "搜索${criteria.area.label}"
+    val placeholder = if (criteria.area == SearchArea.URL) stringResource(R.string.capture_search_default)
+        else stringResource(R.string.capture_search_area, stringResource(criteria.area.labelRes()))
     Surface(color = colors.surfaceContainerHigh, shape = CircleShape) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(start = 14.dp, end = 2.dp),
@@ -357,12 +369,16 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
                 },
             )
             if (criteria.query.isNotEmpty()) IconButton(onClick = { onCriteria(criteria.copy(query = "")) }, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.Outlined.Close, "清除搜索", Modifier.requiredSize(18.dp))
+                Icon(Icons.Outlined.Close, stringResource(R.string.action_clear_search), Modifier.requiredSize(18.dp))
             }
             IconButton(onClick = onAdvanced, modifier = Modifier.size(44.dp)) {
                 BadgedBox(badge = { if (criteria.count > 0) Badge() }) {
-                    Icon(Icons.Outlined.Tune, if (criteria.count > 0) "高级筛选，已选 ${criteria.count} 项" else "高级筛选",
-                        Modifier.requiredSize(20.dp))
+                    Icon(
+                        Icons.Outlined.Tune,
+                        if (criteria.count > 0) stringResource(R.string.capture_adv_filter_count, criteria.count)
+                        else stringResource(R.string.capture_adv_filter),
+                        Modifier.requiredSize(20.dp),
+                    )
                 }
             }
         }
@@ -377,23 +393,39 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
 
 @Composable private fun AppearanceSettings(state: UiState, vm: CaptureViewModel) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val supported = supportsDynamicColor()
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    val monetLabel = stringResource(R.string.settings_monet)
+    val amoledLabel = stringResource(R.string.settings_amoled)
     SettingsCard {
-        Text("外观模式", style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.settings_appearance), style = MaterialTheme.typography.titleMedium)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             ThemeMode.entries.forEachIndexed { index, mode ->
                 SegmentedButton(
                     selected = state.themeMode == mode, onClick = { vm.setThemeMode(mode) },
                     shape = SegmentedButtonDefaults.itemShape(index, ThemeMode.entries.size),
                     contentPadding = PaddingValues(horizontal = 4.dp),
-                ) { Text(mode.label, maxLines = 1) }
+                ) { Text(stringResource(mode.labelRes()), maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
+        }
+        HorizontalDivider(color = colors.outlineVariant)
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button) { showLanguageDialog = true }.padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.settings_language), style = MaterialTheme.typography.titleSmall)
+                SmallLabel(state.appLanguage.displayName())
+            }
+            Icon(Icons.Outlined.ExpandMore, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         }
         HorizontalDivider(color = colors.outlineVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("莫奈动态取色", style = MaterialTheme.typography.titleSmall)
-                SmallLabel(if (supported) "跟随系统壁纸配色" else "需要 Android 12+")
+                Text(monetLabel, style = MaterialTheme.typography.titleSmall)
+                SmallLabel(stringResource(if (supported) R.string.settings_monet_on else R.string.settings_monet_off))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 listOf(colors.primary, colors.secondary, colors.tertiary, colors.primaryContainer).forEach { swatch ->
@@ -402,19 +434,46 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
             }
             Switch(
                 checked = state.dynamicColor && supported, onCheckedChange = vm::setDynamicColor, enabled = supported,
-                modifier = Modifier.semantics { contentDescription = "莫奈动态取色" },
+                modifier = Modifier.semantics { contentDescription = monetLabel },
             )
         }
         HorizontalDivider(color = colors.outlineVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("AMOLED 纯黑模式", style = MaterialTheme.typography.titleSmall)
-                SmallLabel("深色模式下使用纯黑背景")
+                Text(amoledLabel, style = MaterialTheme.typography.titleSmall)
+                SmallLabel(stringResource(R.string.settings_amoled_desc))
             }
             Switch(checked = state.amoledBlack, onCheckedChange = vm::setAmoledBlack,
-                modifier = Modifier.semantics { contentDescription = "AMOLED 纯黑模式" })
+                modifier = Modifier.semantics { contentDescription = amoledLabel })
         }
     }
+    if (showLanguageDialog) AlertDialog(
+        onDismissRequest = { showLanguageDialog = false },
+        title = { Text(stringResource(R.string.settings_language_dialog_title)) },
+        text = {
+            Column {
+                AppLanguage.entries.forEach { lang ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable(role = Role.RadioButton) {
+                            showLanguageDialog = false
+                            if (lang != state.appLanguage) {
+                                vm.setAppLanguage(lang, AppLocaleManager.findActivity(context))
+                            }
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(selected = state.appLanguage == lang, onClick = null)
+                        Text(lang.displayName(), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = { showLanguageDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -428,70 +487,75 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
 ) {
     var help by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    val autoReadLabel = stringResource(R.string.settings_auto_mark_read)
+    val autoRelaunchLabel = stringResource(R.string.settings_auto_relaunch)
+    val autoPipLabel = stringResource(R.string.settings_auto_pip)
     AdaptiveColumns(wide, Modifier.fillMaxSize(), spacing = 16.dp, primary = {
-        PageHeading("设置", compact = true)
+        PageHeading(stringResource(R.string.nav_settings), compact = true)
         AppearanceSettings(state, vm)
         SettingsCard {
-            Text("自动保留历史", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.settings_auto_retention), style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 HistoryRetention.entries.forEach { retention ->
-                    FilterChip(state.historyRetention == retention, { vm.setHistoryRetention(retention) }, { Text(retention.label) })
+                    FilterChip(state.historyRetention == retention, { vm.setHistoryRetention(retention) }, { Text(stringResource(retention.labelRes())) })
                 }
             }
             HorizontalDivider(color = colors.outlineVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("查看后自动标记已读", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text(autoReadLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 Switch(checked = state.autoMarkRead, onCheckedChange = vm::setAutoMarkRead,
-                    modifier = Modifier.semantics { contentDescription = "查看后自动标记已读" })
+                    modifier = Modifier.semantics { contentDescription = autoReadLabel })
             }
             if (onOpenCryptoRules != null) {
                 HorizontalDivider(color = colors.outlineVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("自动解密规则 (AES)", style = MaterialTheme.typography.titleSmall)
-                        SmallLabel("已启用 ${state.cryptoRules.count { it.enabled }} / ${state.cryptoRules.size} 条")
+                        Text(stringResource(R.string.settings_crypto_title), style = MaterialTheme.typography.titleSmall)
+                        SmallLabel(stringResource(R.string.settings_crypto_summary, state.cryptoRules.count { it.enabled }, state.cryptoRules.size))
                     }
-                    FilledTonalButton(onClick = onOpenCryptoRules) { Text("管理") }
+                    FilledTonalButton(onClick = onOpenCryptoRules) { Text(stringResource(R.string.action_manage)) }
                 }
             }
             if (onOpenBlockRules != null) {
                 HorizontalDivider(color = colors.outlineVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("域名拦截屏蔽 (Root)", style = MaterialTheme.typography.titleSmall)
-                        SmallLabel("${if (state.blockEnabled) "生效中" else "未启用"} · ${state.blockRules.count { it.enabled }} 条规则")
+                        Text(stringResource(R.string.settings_block_title), style = MaterialTheme.typography.titleSmall)
+                        val status = stringResource(if (state.blockEnabled) R.string.settings_block_active else R.string.settings_block_inactive)
+                        SmallLabel(stringResource(R.string.settings_block_summary, status, state.blockRules.count { it.enabled }))
                     }
-                    FilledTonalButton(onClick = onOpenBlockRules) { Text("管理") }
+                    FilledTonalButton(onClick = onOpenBlockRules) { Text(stringResource(R.string.action_manage)) }
                 }
             }
         }
         SettingsCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("自动冷重启目标应用", style = MaterialTheme.typography.titleSmall)
-                    SmallLabel("默认关闭 · 抓包时可手动冷重启", maxLines = 1)
+                    Text(autoRelaunchLabel, style = MaterialTheme.typography.titleSmall)
+                    SmallLabel(stringResource(R.string.settings_auto_relaunch_desc), maxLines = 1)
                 }
                 Switch(state.autoLaunchTarget, vm::setAutoLaunchTarget,
-                    modifier = Modifier.semantics { contentDescription = "自动冷重启目标应用" })
+                    modifier = Modifier.semantics { contentDescription = autoRelaunchLabel })
             }
             HorizontalDivider(color = colors.outlineVariant)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("抓包时切后台自动画中画", style = MaterialTheme.typography.titleSmall)
-                    SmallLabel("返回桌面或切到目标应用时自动浮窗监控最新请求")
+                    Text(autoPipLabel, style = MaterialTheme.typography.titleSmall)
+                    SmallLabel(stringResource(R.string.settings_auto_pip_desc))
                 }
                 Switch(state.autoPipWhileCapturing, vm::setAutoPipWhileCapturing,
-                    modifier = Modifier.semantics { contentDescription = "抓包时切后台自动画中画" })
+                    modifier = Modifier.semantics { contentDescription = autoPipLabel })
             }
             HorizontalDivider(color = colors.outlineVariant)
             LiveNotificationSettings()
             HorizontalDivider(color = colors.outlineVariant)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("电脑大屏协同", style = MaterialTheme.typography.titleSmall)
-                    SmallLabel(if (state.webInspectorRunning) "运行中 · 端口 ${state.webInspectorPort}" else "尚未开启")
+                    Text(stringResource(R.string.inspector_title), style = MaterialTheme.typography.titleSmall)
+                    SmallLabel(if (state.webInspectorRunning) stringResource(R.string.settings_inspector_running, state.webInspectorPort)
+                        else stringResource(R.string.settings_inspector_idle))
                 }
-                FilledTonalButton(onClick = onOpenWebInspector) { Text(if (state.webInspectorRunning) "查看" else "开启") }
+                FilledTonalButton(onClick = onOpenWebInspector) { Text(stringResource(if (state.webInspectorRunning) R.string.action_view else R.string.action_enable)) }
             }
         }
     }) {
@@ -500,24 +564,24 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("uTap v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
-                    SmallLabel("Root eBPF TLS 抓包 · Material 3")
+                    SmallLabel(stringResource(R.string.settings_about_sub))
                 }
-                TextButton(onClick = { help = true }) { Text("使用说明") }
+                TextButton(onClick = { help = true }) { Text(stringResource(R.string.settings_help)) }
             }
         }
         Spacer(Modifier.height(8.dp))
     }
     if (help) AlertDialog(
         onDismissRequest = { help = false },
-        title = { Text("使用说明") },
+        title = { Text(stringResource(R.string.settings_help)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("在抓包页选择应用并点「开始」。自动冷重启默认关闭。抓包时可点目标应用旁的重启按钮，也可在设置中开启自动冷重启。")
-                Text("点记录查看请求、响应和原始字节。右上角可以新建 OkHttp 请求或开启电脑协同。")
-                SmallLabel("支持 HTTP/1 和 HTTP/2。QUIC / HTTP/3 与隐藏符号的静态 TLS 库暂不覆盖。")
+                Text(stringResource(R.string.help_p1))
+                Text(stringResource(R.string.help_p2))
+                SmallLabel(stringResource(R.string.help_p3))
             }
         },
-        confirmButton = { TextButton(onClick = { help = false }) { Text("知道了") } },
+        confirmButton = { TextButton(onClick = { help = false }) { Text(stringResource(R.string.action_got_it)) } },
     )
 }
 
@@ -527,17 +591,17 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         canPostPromoted = CaptureLiveIsland.canPostPromoted(context)
     }
-    val subtitle = when (canPostPromoted) {
-        true -> "已授权 Android 实况通知 · 抓包时自动上岛"
-        false -> "需在系统设置中开启「实时更新」权限"
-        null -> if (Build.VERSION.SDK_INT < 36) "已接入实况通知参数（视系统桌面支持）" else "暂无法读取实况通知授权状态"
-    }
+    val subtitle = stringResource(when (canPostPromoted) {
+        true -> R.string.settings_live_granted
+        false -> R.string.settings_live_denied
+        null -> if (Build.VERSION.SDK_INT < 36) R.string.settings_live_legacy else R.string.settings_live_unknown
+    })
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("实况通知 / 灵动岛", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.settings_live_title), style = MaterialTheme.typography.titleSmall)
             SmallLabel(subtitle, maxLines = 1)
         }
-        OutlinedButton(onClick = { CaptureLiveIsland.openLiveNotificationSettings(context) }) { Text("去设置") }
+        OutlinedButton(onClick = { CaptureLiveIsland.openLiveNotificationSettings(context) }) { Text(stringResource(R.string.action_go_settings)) }
     }
 }
 
@@ -557,24 +621,26 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("高级引擎配置", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.engine_title), style = MaterialTheme.typography.titleMedium)
                     SmallLabel("eCapture v2.11.0 · Root")
                 }
                 Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    if (expanded) "收起引擎配置" else "展开引擎配置", Modifier.requiredSize(20.dp))
+                    stringResource(if (expanded) R.string.engine_collapse else R.string.engine_expand), Modifier.requiredSize(20.dp))
             }
             if (expanded) Column(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 val update: (CaptureConfig) -> Unit = { config = it; saved = false }
-                EngineField("二进制路径", config.binary, !locked, { update(config.copy(binary = it)) })
-                EngineField("TLS 动态库路径", config.library, !locked, { update(config.copy(library = it)) })
-                EngineField("SSL 版本标识（可选）", config.sslVersion, !locked, { update(config.copy(sslVersion = it)) })
-                EngineField("目标进程 PID（可选）", config.pid, !locked, { update(config.copy(pid = it)) }, KeyboardType.Number)
+                EngineField(stringResource(R.string.engine_binary_path), config.binary, !locked, { update(config.copy(binary = it)) })
+                EngineField(stringResource(R.string.engine_library_path), config.library, !locked, { update(config.copy(library = it)) })
+                EngineField(stringResource(R.string.engine_ssl_version), config.sslVersion, !locked, { update(config.copy(sslVersion = it)) })
+                EngineField(stringResource(R.string.engine_pid), config.pid, !locked, { update(config.copy(pid = it)) }, KeyboardType.Number)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { vm.saveConfig(config); saved = true }, enabled = !locked) { Text(if (saved) "已保存" else "保存配置") }
-                    OutlinedButton(onClick = { vm.saveConfig(config); vm.inspect() }, enabled = !locked) { Text("检查设备") }
+                    Button(onClick = { vm.saveConfig(config); saved = true }, enabled = !locked) {
+                        Text(stringResource(if (saved) R.string.action_saved else R.string.engine_save_config))
+                    }
+                    OutlinedButton(onClick = { vm.saveConfig(config); vm.inspect() }, enabled = !locked) { Text(stringResource(R.string.engine_inspect)) }
                 }
                 if (state.diagnostic.isNotBlank()) SelectionContainer {
                     Text(state.diagnostic,
@@ -584,9 +650,9 @@ private fun LazyListScope.packetRows(rows: List<Packet>, indented: Boolean, cont
                 if (state.logTail.isNotBlank()) {
                     HorizontalDivider(color = colors.outlineVariant)
                     Row(Modifier.fillMaxWidth().clickable { logs = !logs }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("引擎日志", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(R.string.engine_logs), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                         Icon(if (logs) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            if (logs) "收起日志" else "展开日志", Modifier.requiredSize(20.dp))
+                            stringResource(if (logs) R.string.engine_collapse_logs else R.string.engine_expand_logs), Modifier.requiredSize(20.dp))
                     }
                     if (logs) SelectionContainer { Text(state.logTail.takeLast(10000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono)) }
                 }

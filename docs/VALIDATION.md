@@ -217,3 +217,32 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
 - 待连接物理真机后验收：新版 arm64 `libapkprobes.so` 在真机内核 verifier 的加载（含 `uprobe/fd`）与 `.so.<ver>` / `.symtab` / 非回环 `peer` IP 兜底 / `sharedUserId` / 系统应用抓包效果、抓包页「隐藏原始 TLS」芯片与 `WSS` 筛选、Android 9–12 / 18+ `boringssl_a_*` 与 `/system/lib64/libssl.so` 兼容性，以及 0.7.0 其余真机项（WebSocket、域名拦截、PiP、历史/HAR 与 Web Inspector）。
 - 已知边界不变：`SSL_set_bio` 类客户端无法直接由 `uprobe/fd` 拿 FD（若进程存在多条并发连接则保持未知、绝不猜测）；静态链接且彻底剥离符号的 BoringSSL（如 Flutter `libflutter.so`、WebView `libwebviewchromium.so`）与 QUIC/HTTP/3 不在无符号 uprobe 覆盖范围内。
 
+## 2026-12-30 · 多语言适配（EN / zh-CN / zh-TW / JA）
+
+### 范围与实现
+- **支持语言**：`en`（默认回退，`res/values/strings.xml`）、`zh-CN`（`res/values-zh-rCN/strings.xml`）、`zh-TW`（`res/values-zh-rTW/strings.xml`）、`ja`（`res/values-ja/strings.xml`），以及「跟随系统」选项。
+- **应用内语言切换与系统同步**：
+  - 新增 `res/xml/locales_config.xml` 并在 `AndroidManifest.xml` 配置 `android:localeConfig="@xml/locales_config"` 与 `tools:targetApi="33"`（不引入 `appcompat` 依赖）；`app/build.gradle.kts` 添加 `bundle.language.enableSplit = false` 保证 AAB 场景下全部语言包可用。
+  - 新增 `AppLocale.kt`（`AppLanguage` / `AppLocaleManager`）：API 33+ 使用 `LocaleManager.applicationLocales`，API 28–32 使用 `SharedPreferences("utap")` + `createConfigurationContext` + `recreate()`，并确保 `localizedContext` 与 `activeLocale` 在切回「跟随系统」后立即反映最新系统语言。
+  - 在 `Screens.kt` 外观设置卡片新增「语言」选项与单选弹窗。
+- **全栈本地化**：
+  - 纯 Kotlin 数据/解析/引擎/通知层通过零 Android 依赖的 `AppI18n.kt` 统一输出（默认 `ZH_CN` 以保持现有 JVM 单测兼容），包含跨语言哨兵判断（`isUnknownHost`、`isUnknownTlsPath`、`isUnknownAppWithPid`、`isBinaryBodySample`、`displayDirection`）；协议与引擎标记（如 `ECAPTURE_CHANNEL_READY`、`APK TLS: ATTACHED `、`CAPTURE_GAP`）保持原样。
+  - 完成全部 Compose UI、`MainActivity`（含 PiP 浮窗）、`CaptureService`（通知渠道与按钮）、`CaptureLiveIsland`、`CaptureViewModel` 的本地化；`PacketDetail` 与 `ReplayDialog` 将易碎的文本前缀判断改为显式布尔标记（`RenderedBody.structured` / `ReplayResult.bodyPreviewFailed`）与稳定内部键。
+  - 内置 `WebInspectorServer`：API 错误信息走 `AppI18n`，`LOGIN_HTML` 与 `INSPECTOR_HTML` 注入 `__UTAP_LANG__`，内置四语言 JS `I18N` 字典与 `<select id="langSel">`（持久化至 `localStorage.utap_lang`）。
+
+### 自动验证结果
+- **XML 一致性与占位符脚本审计**：4 个 `strings.xml` 各含 **715** 条可翻译字符串（`app_name` 仅在默认 `values/strings.xml` 标记 `translatable="false"`），键集合与占位符完全一致，无空值、无未转义撇号、`values/strings.xml` 无残留 CJK，`AUDIT_ERRORS=0`。
+- **硬编码 CJK 扫描**：`app/src/main/java/dev/utap/`（排除 `AppI18n.kt`、`AppLocale.kt` 原生语言名、`BodyInspection.kt` 兼容 `legacyKey`、`WebInspectorServer.kt` JS `I18N` 字典与注释）中剩余匹配全部位于 `AppI18n.pick(...)` 内，无遗漏界面/服务/ViewModel 文案。
+- **构建 / 单测 / Lint**：使用仓库外临时 `--init-script`（`settings.gradle.kts` 未修改）执行 `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --console=plain` 全部通过（**`BUILD SUCCESSFUL`**）：
+  - **Kotlin 编译警告**：`0` 条（已将枚举/数据类属性注解改为 `@get:StringRes`）；
+  - **单元测试**：**181** 项通过（174 项既有 + 7 项新增 `AppLocalizationTest`），`0` 失败、`0` 错误、`0` 跳过；
+  - **Lint**：**0** 错误、**26** 条警告（`AndroidGradlePluginVersion: 1`、`GradleDependency: 4`、`PluralsCandidate: 21`）；`MissingTranslation`、`ExtraTranslation`、`StringFormatMatches`、`StringFormatInvalid`、`MultipleSubstitutions`、`UnusedResources`、`Typos`、`UnusedAttribute`、`AppBundleLocaleChanges` 均为 `0`。
+
+### 未通过 / 待真机验收项
+- 当前 `adb devices -l` 为空，未执行真机覆盖安装与发声提醒。
+- 待连接真机后实测：
+  - Android 13+ 系统设置「应用语言」与 App 内「设置 → 外观 → 语言」双向同步，及 API 28–32 上的 `recreate()` 切换与切回「跟随系统」；
+  - 抓包运行中切换语言后，前台通知、实况通知 / 灵动岛胶囊及 PiP 浮窗文案即时刷新；
+  - 英文与日文较长文案在底部导航栏、顶栏、分段按钮、筛选芯片、详情 Tab 与各弹窗中的排版截断/溢出检查；
+  - 电脑浏览器打开 Web Inspector（登录页与主面板）验证语言自动跟随与手动切换持久化。
+

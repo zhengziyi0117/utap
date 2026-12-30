@@ -48,7 +48,7 @@ data class Packet(
     val request: String,
     val response: String = "",
     val demo: Boolean = false,
-    val direction: String = "请求",
+    val direction: String = AppI18n.directionRequest(),
     val truncated: Boolean = false,
     val threadName: String = "",
     val nativeUuid: String = "",

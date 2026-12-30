@@ -17,7 +17,23 @@ class CaptureService : Service() {
     private val startedAtMs = System.currentTimeMillis()
     private val vendor = CaptureLiveIsland.detectVendor()
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
+    }
+
+    private fun ensureChannel() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val name = AppLocaleManager.localizedContext(this).getString(R.string.notification_channel_name)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, name, NotificationManager.IMPORTANCE_DEFAULT).apply {
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+        })
+    }
+
     private fun buildNotification(count: Int, totalBytes: Long, targetLabel: String, starting: Boolean = false): Notification {
+        val loc = AppLocaleManager.localizedContext(this)
+        AppLocaleManager.syncProcessLocale(this)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, CaptureService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val clear = PendingIntent.getService(this, 2, Intent(this, CaptureService::class.java).setAction(ACTION_CLEAR), PendingIntent.FLAG_IMMUTABLE)
@@ -32,8 +48,8 @@ class CaptureService : Service() {
             .setWhen(startedAtMs)
             .setShowWhen(true)
             .setUsesChronometer(true)
-            .addAction(Notification.Action.Builder(null, "清空", clear).build())
-            .addAction(Notification.Action.Builder(null, "停止抓包", stop).build())
+            .addAction(Notification.Action.Builder(null, loc.getString(R.string.action_clear), clear).build())
+            .addAction(Notification.Action.Builder(null, loc.getString(R.string.action_stop_capture), stop).build())
             .apply {
                 if (Build.VERSION.SDK_INT >= 36) {
                     // The platform setter is public from 36.1. Its documented extra also works on 36.0.
@@ -48,12 +64,7 @@ class CaptureService : Service() {
     @android.annotation.SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "网络抓包实况", NotificationManager.IMPORTANCE_DEFAULT).apply {
-            setSound(null, null)
-            enableVibration(false)
-            setShowBadge(false)
-        })
+        ensureChannel()
         val controller = (application as UTapApplication).capture
         val state = controller.state.value
         val notification = buildNotification(
@@ -78,11 +89,12 @@ class CaptureService : Service() {
             ACTION_STOP -> capture.stop()
             ACTION_CLEAR -> capture.clear()
             ACTION_UPDATE -> {
+                ensureChannel()
                 val count = intent.getIntExtra(EXTRA_COUNT, capture.state.value.packets.size)
                 val totalBytes = intent.getLongExtra(EXTRA_BYTES, 0L)
                 val target = intent.getStringExtra(EXTRA_TARGET).orEmpty()
                 getSystemService(NotificationManager::class.java)
-                    ?.notify(NOTIFICATION_ID, buildNotification(count, totalBytes, target))
+                    ?.notify(NOTIFICATION_ID, buildNotification(count, totalBytes, target, starting = status == CaptureState.STARTING))
             }
         }
         return START_NOT_STICKY

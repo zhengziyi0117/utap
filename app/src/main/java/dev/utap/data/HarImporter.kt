@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
 
 object HarImporter {
     fun import(rawText: String, idStart: Long = 1L): Result<List<Packet>> = runCatching {
-        require(rawText.isNotBlank()) { "导入文件为空" }
+        require(rawText.isNotBlank()) { AppI18n.pick("Import file is empty", "导入文件为空", "匯入檔案為空", "インポートファイルが空です") }
         val root = parseJsonObject(rawText)
         val packets = when {
             root.has("log") -> {
@@ -20,7 +20,7 @@ object HarImporter {
                     try {
                         fromEntry(entries.getJSONObject(i), Math.addExact(idStart, i.toLong()), utap)
                     } catch (e: Exception) {
-                        throw IllegalArgumentException("第 ${i + 1} 条 HAR 记录无效：${e.message}", e)
+                        throw IllegalArgumentException(AppI18n.pick("HAR entry #${i + 1} is invalid: ${e.message}", "第 ${i + 1} 条 HAR 记录无效：${e.message}", "第 ${i + 1} 筆 HAR 記錄無效：${e.message}", "HAR エントリ #${i + 1} が無効です: ${e.message}"), e)
                     }
                 }
             }
@@ -28,12 +28,12 @@ object HarImporter {
             root.has("favorites") -> root.getJSONArray("favorites").mapObjects {
                 PacketJsonCodec.decode(it.getJSONObject("packet"))
             }
-            else -> error("不支持的文件格式，请选择 HAR、uTap 报文或收藏 JSON")
+            else -> error(AppI18n.pick("Unsupported file format; choose HAR, uTap packet, or favorites JSON", "不支持的文件格式，请选择 HAR、uTap 报文或收藏 JSON", "不支援的檔案格式，請選擇 HAR、uTap 封包或收藏 JSON", "未対応のファイル形式です。HAR・uTap パケット・お気に入り JSON を選択してください"))
         }
-        require(packets.isNotEmpty()) { "文件中没有可导入的报文" }
-        require(packets.distinctBy { it.id }.size == packets.size) { "文件包含重复的报文 ID" }
+        require(packets.isNotEmpty()) { AppI18n.pick("No importable packets found in file", "文件中没有可导入的报文", "檔案中沒有可匯入的封包", "ファイルにインポート可能なパケットがありません") }
+        require(packets.distinctBy { it.id }.size == packets.size) { AppI18n.pick("File contains duplicate packet IDs", "文件包含重复的报文 ID", "檔案包含重複的封包 ID", "ファイルに重複したパケット ID が含まれています") }
         packets
-    }.recoverCatching { throw IllegalArgumentException("导入失败：${it.message}", it) }
+    }.recoverCatching { throw IllegalArgumentException(AppI18n.pick("Import failed: ${it.message}", "导入失败：${it.message}", "匯入失敗：${it.message}", "インポート失敗: ${it.message}"), it) }
 
     private fun fromEntry(entry: JSONObject, id: Long, utap: Boolean): Packet {
         val req = entry.getJSONObject("request")
@@ -41,9 +41,9 @@ object HarImporter {
         val meta = entry.optJSONObject("_utap") ?: JSONObject()
         val uri = URI(req.getString("url"))
         val host = uri.rawAuthority?.substringAfterLast('@').orEmpty()
-        require(host.isNotBlank()) { "请求 URL 缺少主机" }
+        require(host.isNotBlank()) { AppI18n.harMissingHost() }
         val path = uri.rawPath.orEmpty().ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
-        require(uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) { "仅支持 HTTP 和 HTTPS 请求 URL" }
+        require(uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) { AppI18n.harOnlyHttpHttps() }
         val method = req.getString("method")
         val protocol = version(req.optString("httpVersion", resp.optString("httpVersion")))
         val status = resp.nullableInt("status")?.takeIf { it > 0 }
@@ -59,7 +59,7 @@ object HarImporter {
             System.currentTimeMillis()
         }
         return Packet(
-            id = id, timestamp = timestamp, app = meta.optString("app", "未知应用"),
+            id = id, timestamp = timestamp, app = meta.optString("app", AppI18n.unknownApp()),
             packageName = meta.optString("packageName"), uid = meta.nullableInt("uid"), pid = meta.optInt("pid"),
             host = host, path = path, method = method, protocol = protocol, status = status,
             durationMs = entry.optDouble("time").takeIf { it.isFinite() && it >= 0 }?.roundToInt(),
@@ -68,7 +68,7 @@ object HarImporter {
                     (part.optLong("bodySize", -1).takeIf { it >= 0 } ?: body.bytes.size.toLong())
             },
             connectionId = meta.optString("connectionId"), streamId = meta.nullableInt("streamId"),
-            truncated = truncated, decodingNote = note, direction = if (status == null) "请求" else "响应",
+            truncated = truncated, decodingNote = note, direction = if (status == null) AppI18n.directionRequest() else AppI18n.directionResponse(),
             requestHeaders = request.headers, responseHeaders = response.headers,
             request = request.preview("$method $path $protocol"),
             response = response.preview(listOfNotNull(status?.let { "${version(resp.optString("httpVersion", protocol))} $it" },
@@ -94,9 +94,9 @@ object HarImporter {
             val body = BodyPreview.prepare(bytes, headers, decoded)
             if (body.error.isNotBlank()) return "$head\n\n${body.error}"
             val display = when (body.kind) {
-                BodyKind.BINARY, BodyKind.IMAGE -> "二进制正文 · ${bytes.size} bytes"
+                BodyKind.BINARY, BodyKind.IMAGE -> AppI18n.binaryBodyHeader(bytes.size)
                 BodyKind.PROTOBUF, BodyKind.GRPC -> runCatching { BodyPreview.format(body, headers) }
-                    .getOrElse { "二进制正文 · ${bytes.size} bytes" }
+                    .getOrElse { AppI18n.binaryBodyHeader(bytes.size) }
                 else -> body.text
             }
             return "$head\n\n$display"
@@ -131,15 +131,15 @@ object HarImporter {
             encoding.equals("base64", true) -> try {
                 Base64.getDecoder().decode(text.filterNot(Char::isWhitespace))
             } catch (e: IllegalArgumentException) {
-                throw IllegalArgumentException("正文的 Base64 编码无效", e)
+                throw IllegalArgumentException(AppI18n.harInvalidBase64(), e)
             }
             encoding.isBlank() || encoding.equals("utf-8", true) -> text.toByteArray(BodyPreview.charset(headers))
-            else -> error("不支持的 HAR 正文编码：$encoding")
+            else -> error(AppI18n.harUnsupportedEncoding(encoding))
         }
         val missing = text == null && (message.optLong("bodySize") > 0 || (content?.optLong("size") ?: 0) > 0)
         val note = when {
-            missing -> "HAR 未包含正文内容"
-            !alreadyDecoded -> "HAR 保留了未能解压的原始正文"
+            missing -> AppI18n.harMissingBody()
+            !alreadyDecoded -> AppI18n.harUncompressedRawBody()
             else -> ""
         }
         return HarBody(headers, bytes, bytes.isNotEmpty() && alreadyDecoded && legacyBytes == null, note)

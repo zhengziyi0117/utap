@@ -17,8 +17,22 @@ enum class AesMode(val label: String, val cipherName: String, val needsIv: Boole
     GCM("AES/GCM/NoPadding", "AES/GCM/NoPadding", true, false, true)
 }
 
-enum class CryptoEncoding(val label: String) { UTF8("明文/UTF-8"), BASE64("Base64"), HEX("Hex") }
-enum class CryptoScope(val label: String) { BOTH("请求与响应"), REQUEST("仅请求"), RESPONSE("仅响应") }
+enum class CryptoEncoding {
+    UTF8, BASE64, HEX;
+    val label: String get() = when (this) {
+        UTF8 -> AppI18n.pick("Plaintext/UTF-8", "明文/UTF-8", "明文/UTF-8", "平文/UTF-8")
+        BASE64 -> "Base64"
+        HEX -> "Hex"
+    }
+}
+enum class CryptoScope {
+    BOTH, REQUEST, RESPONSE;
+    val label: String get() = when (this) {
+        BOTH -> AppI18n.pick("Req & Resp", "请求与响应", "請求與回應", "送受信")
+        REQUEST -> AppI18n.pick("Request only", "仅请求", "僅請求", "リクエストのみ")
+        RESPONSE -> AppI18n.pick("Response only", "仅响应", "僅回應", "レスポンスのみ")
+    }
+}
 
 data class CryptoRule(
     val id: String, val name: String, val urlPattern: String, val isRegex: Boolean = false,
@@ -58,7 +72,7 @@ object RequestCryptoEngine {
         CryptoEncoding.BASE64 -> Base64.getDecoder().decode(value.filterNot(Char::isWhitespace))
         CryptoEncoding.HEX -> {
             val hex = value.filterNot { it.isWhitespace() || it == ':' }
-            require(hex.length % 2 == 0 && hex.all { it.digitToIntOrNull(16) != null }) { "Hex 编码无效" }
+            require(hex.length % 2 == 0 && hex.all { it.digitToIntOrNull(16) != null }) { AppI18n.invalidHexEncoding() }
             ByteArray(hex.length / 2) { i ->
                 (hex[2*i].digitToInt(16) * 16 + hex[2*i + 1].digitToInt(16)).toByte()
             }
@@ -67,15 +81,15 @@ object RequestCryptoEngine {
 
     fun encryptBytes(plaintext: ByteArray, rule: CryptoRule): Result<ByteArray> = runCatching {
         val key = decodeKeyOrIv(rule.key, rule.keyEncoding)
-        require(key.size in setOf(16, 24, 32)) { "AES 密钥长度必须为 16、24 或 32 字节" }
+        require(key.size in setOf(16, 24, 32)) { AppI18n.aesKeyLengthError() }
         val cipher = Cipher.getInstance(rule.mode.cipherName)
         val secret = SecretKeySpec(key, "AES")
         val iv = if (rule.mode.needsIv) decodeKeyOrIv(rule.iv, rule.ivEncoding) else byteArrayOf()
         if (rule.mode.gcm) {
-            require(iv.isNotEmpty()) { "GCM 需要 IV" }
+            require(iv.isNotEmpty()) { AppI18n.gcmNeedsIv() }
             cipher.init(Cipher.ENCRYPT_MODE, secret, GCMParameterSpec(128, iv))
         } else if (rule.mode.needsIv) {
-            require(iv.size == 16) { "CBC 的 IV 必须为 16 字节" }
+            require(iv.size == 16) { AppI18n.cbcIvLengthError() }
             cipher.init(Cipher.ENCRYPT_MODE, secret, IvParameterSpec(iv))
         } else cipher.init(Cipher.ENCRYPT_MODE, secret)
         val remainder = plaintext.size % cipher.blockSize
@@ -83,29 +97,29 @@ object RequestCryptoEngine {
             plaintext.copyOf(plaintext.size + cipher.blockSize - remainder) else plaintext
         val encrypted = cipher.doFinal(padded)
         if (rule.ivFromPrefix && rule.mode.needsIv) {
-            require(!rule.mode.gcm || iv.size == 12) { "GCM 的 IV 前缀必须为 12 字节" }
+            require(!rule.mode.gcm || iv.size == 12) { AppI18n.gcmIvPrefixLengthError() }
             iv + encrypted
         } else encrypted
     }
 
     fun decryptBytes(ciphertextInput: ByteArray, rule: CryptoRule): Result<ByteArray> = runCatching {
         val key = decodeKeyOrIv(rule.key, rule.keyEncoding)
-        require(key.size in setOf(16, 24, 32)) { "AES 密钥长度必须为 16、24 或 32 字节" }
+        require(key.size in setOf(16, 24, 32)) { AppI18n.aesKeyLengthError() }
         val cipher = Cipher.getInstance(rule.mode.cipherName)
         val secret = SecretKeySpec(key, "AES")
         var offset = 0
         if (rule.mode.needsIv) {
             val prefixSize = if (rule.mode.gcm) 12 else 16
             val iv = if (rule.ivFromPrefix) {
-                require(ciphertextInput.size >= prefixSize) { "密文中的 IV 前缀不完整" }
+                require(ciphertextInput.size >= prefixSize) { AppI18n.ciphertextIvPrefixIncomplete() }
                 offset = prefixSize
                 ciphertextInput.copyOfRange(0, prefixSize)
             } else decodeKeyOrIv(rule.iv, rule.ivEncoding)
             if (rule.mode.gcm) {
-                require(iv.isNotEmpty()) { "GCM 需要 IV" }
+                require(iv.isNotEmpty()) { AppI18n.gcmNeedsIv() }
                 cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, iv))
             } else {
-                require(iv.size == 16) { "CBC 的 IV 必须为 16 字节" }
+                require(iv.size == 16) { AppI18n.cbcIvLengthError() }
                 cipher.init(Cipher.DECRYPT_MODE, secret, IvParameterSpec(iv))
             }
         } else cipher.init(Cipher.DECRYPT_MODE, secret)
@@ -118,19 +132,19 @@ object RequestCryptoEngine {
     private fun field(text: String, path: String): String {
         val parser = JSONTokener(text.removePrefix("\uFEFF"))
         var node: Any = parser.nextValue()
-        require(parser.nextClean() == '\u0000') { "JSON 正文不完整或含有额外内容" }
+        require(parser.nextClean() == '\u0000') { AppI18n.jsonBodyIncomplete() }
         var pos = 0
-        require(!path.startsWith('.')) { "JSON 字段路径无效" }
+        require(!path.startsWith('.')) { AppI18n.jsonPathInvalid() }
         while (pos < path.length) {
-            val match = step.matchAt(path, pos) ?: error("JSON 字段路径无效（位置 $pos）")
+            val match = step.matchAt(path, pos) ?: error(AppI18n.jsonPathInvalidAt(pos))
             node = if (match.groups[1] != null) {
-                (node as? JSONObject)?.get(match.groupValues[1]) ?: error("路径需要 JSON 对象")
+                (node as? JSONObject)?.get(match.groupValues[1]) ?: error(AppI18n.jsonPathExpectsObject())
             } else {
-                (node as? JSONArray)?.get(match.groupValues[2].toInt()) ?: error("路径需要 JSON 数组")
+                (node as? JSONArray)?.get(match.groupValues[2].toInt()) ?: error(AppI18n.jsonPathExpectsArray())
             }
             pos = match.range.last + 1
         }
-        return node as? String ?: error("JSON 字段必须为字符串")
+        return node as? String ?: error(AppI18n.jsonFieldMustBeString())
     }
 
     fun decryptPayload(rawBytes: ByteArray, headers: String, rule: CryptoRule): Result<DecryptedBodyResult> = runCatching {

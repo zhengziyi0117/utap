@@ -64,7 +64,7 @@ object BlockRuleCodec {
     }
 
     fun encodeDnsQnameHex(domain: String): String {
-        require(isValidDomain(domain)) { "无效域名" }
+        require(isValidDomain(domain)) { AppI18n.invalidDomain() }
         return normalizeDomain(domain).split('.').joinToString("", postfix = "|00|") {
             "|${it.length.toString(16).padStart(2, '0')}|$it"
         }
@@ -187,7 +187,7 @@ class DomainBlockManager(
             val active = rules.filter { it.enabled && BlockRuleCodec.isValidDomain(it.domain) }
             if (active.isEmpty()) {
                 clear().getOrThrow()
-                return@captureFailure BlockApplyResult(0, 0, 0, targetUid, "无启用的拦截规则，已清理防火墙链")
+                return@captureFailure BlockApplyResult(0, 0, 0, targetUid, AppI18n.blockNoActiveRules())
             }
             val v4 = mutableSetOf<String>()
             val v6 = mutableSetOf<String>()
@@ -205,9 +205,9 @@ class DomainBlockManager(
             val ips = v4.size + v6.size
             val dns = active.map { BlockRuleCodec.normalizeDomain(it.domain) to it.includeSubdomains }
                 .distinct().count { it.first.length + 2 <= 128 }
-            val scope = targetUid?.let { "UID $it" } ?: "全部应用"
+            val scope = targetUid?.let { "UID $it" } ?: AppI18n.allApps()
             BlockApplyResult(active.size, ips, dns, targetUid,
-                "$scope：已应用 ${active.size} 条规则，拦截 $ips 个 IP，尝试 $dns 条 DNS 匹配（依赖内核支持），$unresolved 个域名未解析")
+                AppI18n.blockApplySummary(scope, active.size, ips, dns, unresolved))
         }
     }
 
@@ -244,13 +244,13 @@ class DomainBlockManager(
                 try {
                     val process = ProcessBuilder("su", "-c", script).redirectErrorStream(true).redirectOutput(output).start()
                     try {
-                        check(process.waitFor(10, TimeUnit.SECONDS)) { "Root 防火墙命令超时" }
+                        check(process.waitFor(10, TimeUnit.SECONDS)) { AppI18n.blockCommandTimeout() }
                         val message = output.inputStream().use { input ->
                             val buffer = ByteArray(8192)
                             val count = input.read(buffer)
                             if (count > 0) String(buffer, 0, count, Charsets.UTF_8) else ""
                         }
-                        check(process.exitValue() == 0) { "Root 防火墙命令失败：$message" }
+                        check(process.exitValue() == 0) { AppI18n.blockCommandFailed(message) }
                         message
                     } finally { process.destroyForcibly() }
                 } finally { output.delete() }
