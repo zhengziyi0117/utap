@@ -5,6 +5,8 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"testing"
+
+	"github.com/cilium/ebpf"
 )
 
 func TestIsSharedLibrary(t *testing.T) {
@@ -439,3 +441,57 @@ func TestProcNetPeerParsing(t *testing.T) {
 		t.Errorf("isLoopbackPeer misclassified peer")
 	}
 }
+
+func TestFormatReadFailDiag(t *testing.T) {
+	makeEvent := func(dir uint32, pid uint32, addr uint64, errno int64, size uint32) []byte {
+		b := make([]byte, 72)
+		binary.LittleEndian.PutUint64(b[16:], addr)
+		binary.LittleEndian.PutUint64(b[24:], uint64(errno))
+		binary.LittleEndian.PutUint32(b[32:], pid)
+		binary.LittleEndian.PutUint32(b[44:], dir)
+		binary.LittleEndian.PutUint32(b[52:], size)
+		return b
+	}
+
+	if msg, ok := formatReadFailDiag(makeEvent(0, 1234, 0x100, 1, 829)); ok || msg != "" {
+		t.Fatalf("normal write event misclassified as diag: ok=%v msg=%q", ok, msg)
+	}
+	if msg, ok := formatReadFailDiag(makeEvent(16, 4321, 0xb400007a12345678, -14, 829)); !ok {
+		t.Fatalf("write diag event not detected")
+	} else if want := "READ_FAIL dir=write pid=4321 size=829 err=-14 addr=0xb400007a12345678"; msg != want {
+		t.Fatalf("write diag = %q, want %q", msg, want)
+	}
+	if msg, ok := formatReadFailDiag(makeEvent(17, 9999, 0x0000007b00001000, -14, 64)); !ok {
+		t.Fatalf("read diag event not detected")
+	} else if want := "READ_FAIL dir=read pid=9999 size=64 err=-14 addr=0x0000007b00001000"; msg != want {
+		t.Fatalf("read diag = %q, want %q", msg, want)
+	}
+}
+
+func TestEmbeddedBPFSpecValid(t *testing.T) {
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(probeObject))
+	if err != nil {
+		t.Fatalf("LoadCollectionSpecFromReader failed: %v", err)
+	}
+	for _, mapName := range []string{"reads", "writes", "connections", "filter", "scratch", "events"} {
+		if spec.Maps[mapName] == nil {
+			t.Errorf("missing expected BPF map %q", mapName)
+		}
+	}
+	for _, progName := range []string{
+		"enter_sni", "enter_ctrl", "enter_fd",
+		"enter_read", "leave_read", "enter_write", "leave_write",
+		"enter_read_ex", "enter_write_ex", "new_ssl", "free_ssl",
+	} {
+		p := spec.Programs[progName]
+		if p == nil {
+			t.Errorf("missing expected BPF program %q", progName)
+			continue
+		}
+		if len(p.Instructions) == 0 {
+			t.Errorf("BPF program %q has no instructions", progName)
+		}
+	}
+}
+
+

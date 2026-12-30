@@ -40,6 +40,31 @@ static __attribute__((always_inline)) struct conn *connection(u64 ssl, u64 id) {
     }
     return conn;
 }
+static __attribute__((always_inline)) long read_user_flex(void *dst, u32 size, u64 *addr_io) {
+    u64 addr = *addr_io;
+    long err = read_user(dst, size, (void *)addr);
+    if (err && (addr >> 56)) {
+        u64 untagged = addr & 0x00ffffffffffffffULL;
+        err = read_user(dst, size, (void *)untagged);
+        if (!err) *addr_io = untagged;
+    }
+    if (err && ((addr >> 48) & 0xff)) {
+        u64 stripped = addr & 0x0000ffffffffffffULL;
+        err = read_user(dst, size, (void *)stripped);
+        if (!err) *addr_io = stripped;
+    }
+    return err;
+}
+static __attribute__((always_inline)) long read_user_str_flex(void *dst, u32 size, u64 addr) {
+    long n = read_user_str(dst, size, (void *)addr);
+    if (n < 0 && (addr >> 56)) {
+        n = read_user_str(dst, size, (void *)(addr & 0x00ffffffffffffffULL));
+    }
+    if (n < 0 && ((addr >> 48) & 0xff)) {
+        n = read_user_str(dst, size, (void *)(addr & 0x0000ffffffffffffULL));
+    }
+    return n;
+}
 static __attribute__((always_inline)) int sni_event(struct regs *ctx, u64 name) {
     u64 id = pid_tid(), ssl = ctx->x[0];
     if (!allowed(id) || !ssl || !name) return 0;
@@ -48,7 +73,7 @@ static __attribute__((always_inline)) int sni_event(struct regs *ctx, u64 name) 
     if (!e) return 0;
     struct conn *conn = connection(ssl, id);
     if (!conn) return 0;
-    long n = read_user_str(e->data, 256, (void *)name);
+    long n = read_user_str_flex(e->data, 256, name);
     if (n <= 1 || n >= 256) return 0; // Never publish a truncated hostname.
     u32 size = (n - 1) & 255;
     e->time = ktime(); e->ssl = ssl; e->generation = conn->generation; e->seq = 0;
@@ -80,13 +105,19 @@ static __attribute__((always_inline)) int leave(struct regs *ctx, void *calls, u
     u64 id = pid_tid(); struct call *ptr = lookup(calls, &id); if (!ptr) return 0;
     struct call c = *ptr; del(calls, &id);
     long n = (int)ctx->x[0];
-    if (c.count) { u64 count = 0; if (n != 1 || read_user(&count, 8, (void *)c.count)) return 0; n = count; }
+    if (c.count) {
+        u64 count = 0;
+        u64 count_addr = c.count;
+        if (n != 1 || read_user_flex(&count, 8, &count_addr)) return 0;
+        n = count;
+    }
     if (n <= 0 || n > 0x7fffffff) return 0;
     u32 zero = 0; struct event *e = lookup(&scratch, &zero); if (!e) return 0;
     struct conn *conn = connection(c.ssl, id); if (!conn) return 0;
     e->ssl = c.ssl; e->generation = conn->generation;
     e->pid = id >> 32; e->tid = id; e->uid = uid_gid(); e->direction = direction | (conn->started ? 2 : 0);
     comm(e->comm, 16);
+    u64 buf = c.buf;
     #pragma unroll
     for (int i = 0; i < 8; i++) {
         long remaining = n - i * 24576;
@@ -97,11 +128,23 @@ static __attribute__((always_inline)) int leave(struct regs *ctx, void *calls, u
         e->time = ktime();
         // Report omitted plaintext explicitly. A failed copy emits one sequenced
         // empty record with the real omitted byte count, never stale scratch bytes.
-        long failed = read_user(e->data, size, (void *)(c.buf + i * 24576));
+        long failed;
+        if (i == 0) {
+            failed = read_user_flex(e->data, size, &buf);
+        } else {
+            failed = read_user(e->data, size, (void *)(buf + i * 24576));
+        }
         if (direction) e->seq = ++conn->read_seq; else e->seq = ++conn->write_seq;
         e->len = size; e->original = (i == 7) ? remaining : size;
         if (failed) {
             e->len = 0; e->original = remaining;
+            output(ctx, &events, 0xffffffffULL, e, 72);
+            // Emit a compact non-payload diagnostic record with raw errno, failing pointer, and size.
+            e->direction = direction | 16;
+            e->generation = buf + (u64)i * 24576;
+            e->seq = (u64)failed;
+            e->len = 0;
+            e->original = size;
             output(ctx, &events, 0xffffffffULL, e, 72);
             return 0;
         }

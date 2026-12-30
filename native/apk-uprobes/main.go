@@ -182,7 +182,27 @@ func main() {
 	}
 }
 func fatal(err error) { fmt.Fprintf(os.Stderr, "%+v\n", err); os.Exit(1) }
+func formatReadFailDiag(b []byte) (string, bool) {
+	if len(b) < 72 {
+		return "", false
+	}
+	direction := binary.LittleEndian.Uint32(b[44:])
+	if direction&16 == 0 {
+		return "", false
+	}
+	dir := "write"
+	if direction&1 != 0 {
+		dir = "read"
+	}
+	pid := binary.LittleEndian.Uint32(b[32:])
+	addr := binary.LittleEndian.Uint64(b[16:])
+	errno := int64(binary.LittleEndian.Uint64(b[24:]))
+	size := binary.LittleEndian.Uint32(b[52:])
+	return fmt.Sprintf("READ_FAIL dir=%s pid=%d size=%d err=%d addr=0x%016x", dir, pid, size, errno, addr), true
+}
+
 func readEvents(reader *perf.Reader, records chan<- tlsEvent) {
+	readFailLogs := 0
 	for {
 		record, err := reader.Read()
 		if err != nil {
@@ -194,6 +214,13 @@ func readEvents(reader *perf.Reader, records chan<- tlsEvent) {
 		}
 		b := record.RawSample
 		if len(b) < 72 {
+			continue
+		}
+		if msg, ok := formatReadFailDiag(b); ok {
+			if readFailLogs < 8 {
+				readFailLogs++
+				fmt.Fprintln(os.Stderr, msg)
+			}
 			continue
 		}
 		n := int(binary.LittleEndian.Uint32(b[48:]))

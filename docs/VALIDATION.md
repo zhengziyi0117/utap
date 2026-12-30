@@ -268,4 +268,30 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
 ### 未通过 / 环境受限项
 - 当前远端 Linux 容器无 `/dev/kvm`、未安装 Android `emulator` 及 AVD 镜像，且 `adb devices -l` 无已连接真机；因此**未在模拟器或物理真机上执行 Bilibili `cm.bilibili.com` 实机抓包回归与界面截图核验**，需在有真机或 KVM 模拟器的本地环境覆盖安装最新 APK 后复测确认。
 
+## 2026-12-30 · `v0.8.0-preview.5` ARM64 指针去标签回退与 `SSL_write` 读取失败诊断
+
+### 真机反馈定位
+- 用户真机实测 `v0.8.0-preview.4` 抓取 `com.bilibili.app.in`：
+  - 引擎日志确认 `enter_write` / `leave_write` 均已在全部 8 个 CPU 上挂载至应用自带 `libssl.so`（`0x44504`）与系统 `/system/lib64/libssl.so`（`0x70594`）；
+  - HTTP/1.1（如 `i1.hdslb.com`）与 HTTP/2（`grpc.biliapi.net`、`api.bilibili.com`、`dataflow.biliapi.com`）的 `SSL_read` 响应正常捕获，而 `SSL_write` 全部呈现为 `TLS · 发送 · 0 B` 并提示「TLS 明文读取失败，缺少 829 字节」；
+  - 结论：`SSL_write` 返回长度与 `SSL*`/SNI 均已正确采集，失败点位于 eBPF `bpf_probe_read_user` 读取用户态写缓冲区（ARM64 Android Scudo 堆分配指针通常携带顶字节 TBI `0xb4...` 或 PAC 高位标签，部分 GKI 内核 `copy_from_user_nofault` 未去标签直接返回 `-EFAULT`）。
+
+### 修复内容
+- **ARM64 用户态指针去标签回退**（`native/apk-uprobes/bpf/tls.c`）：
+  - 新增 `read_user_flex` / `read_user_str_flex`：优先按原始指针读取（保留 MTE 场景兼容性）；若失败且顶字节 `[63:56]` 非零则剥离 TBI 顶字节（`& 0x00ffffffffffffffULL`）重试；若仍失败且 `[55:48]` 非零则剥离 PAC 高位（`& 0x0000ffffffffffffULL`）重试，并把成功地址传递给后续 24 KB 分片循环。
+  - 同步应用于 `SSL_read`/`SSL_write` 载荷、`SSL_*_ex` 长度输出指针及 `SSL_set_tlsext_host_name` SNI 字符串。
+- **非载荷读取失败诊断日志**（`native/apk-uprobes/bpf/tls.c`、`native/apk-uprobes/main.go`、`main_test.go`）：
+  - 当所有回退读取均失败时，在照常输出带真实缺失字节数的空记录后，额外发送一条 `direction | 16` 诊断事件（不含明文载荷，仅含方向、PID、请求长度、内核 `errno` 与失败指针地址），由 `main.go` 拦截并限流前 8 条打印至引擎日志（`APK TLS: READ_FAIL ...`），不进入 JSON 事件流或序号队列。
+- **原生重编与版本递增**：
+  - 使用 `./native/apk-uprobes/build.sh` 重编 `native/apk-uprobes/tls_bpf.o`（`leave_write` 栈深 112 字节、0 条 CO-RE 重定位）与 `app/src/main/jniLibs/arm64-v8a/libapkprobes.so`（SHA-256 `3ce4d1e8de09487762b952a907e964892b561e6bd80d6707ca12af8cec11b952`）。
+  - `app/build.gradle.kts` 递增至 `versionCode = 15`、`versionName = "0.8.0-preview.5"`。
+
+### 自动验证结果
+- **Go 单测与静态检查**：`go test -v ./... && go vet ./...` 全部通过（新增 `TestFormatReadFailDiag` 与 `TestEmbeddedBPFSpecValid` 校验嵌入式 `tls_bpf.o` 全部 6 张 map 与 11 个程序解析正常）。
+- **Android 构建 / 单测 / Lint**：`./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain` 全部通过（`:app:testDebugUnitTest` 200/200 通过、0 失败/错误/跳过，`:app:lintDebug` 与 `lintVitalRelease` 0 错误，生成 `app-release.apk` 15 MB）。
+
+### 未通过 / 待真机验收项
+- 当前远端容器无物理真机或 KVM 模拟器；待用户在真机覆盖安装 `v0.8.0-preview.5` 签名包后复测 Bilibili，确认 `SSL_write` 明文与 HTTP/1.1、HTTP/2 请求路径恢复（如仍出现 `TLS 明文读取失败`，从引擎日志采集 `APK TLS: READ_FAIL` 诊断行）。
+
+
 
