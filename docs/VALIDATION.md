@@ -246,3 +246,26 @@ Bilibili 的后续 HPACK 动态表依赖、gRPC Protobuf 正文、跨事件分�
   - 英文与日文较长文案在底部导航栏、顶栏、分段按钮、筛选芯片、详情 Tab 与各弹窗中的排版截断/溢出检查；
   - 电脑浏览器打开 Web Inspector（登录页与主面板）验证语言自动跟随与手动切换持久化。
 
+## 2026-12-30 · HTTP/2 请求方向恢复与缺路径流可读性优化
+
+### 修复内容
+- **原生探针**（`native/apk-uprobes/main.go`、`main_test.go`）：`sslSymbolKind` 新增 `SSL_write_early_data` 映射至 `write_ex`，覆盖 OpenSSL TLS 1.3 0-RTT 早期写路径，并重新编译 arm64 `app/src/main/jniLibs/arm64-v8a/libapkprobes.so`（SHA-256 `de4df6e52ee5395c7e00c36df39458961a5297521d16484092b29825a3905c30`）。
+- **HTTP/2 流解析恢复**（`TlsStreamParser.kt`、`Http2Inspection.kt`）：
+  - 当任意方向确认连接为 HTTP/2（`c.isHttp2 = true`）时，若对向尚未解析出真实 HTTP/1 报文而被误判为 `protocol = 1`，自动将其纠偏切回 HTTP/2（`promotePeerToHttp2`），避免整条连接后续请求永久落入 `TLS 未识别 TLS 明文`；
+  - 支持在错位前缀后按 `PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n` 重同步；收紧 `validFrameHeader`（`PUSH_PROMISE` 至少 4 字节、带 `PADDED`/`PRIORITY` 帧最小长度）并在 `findHttp2ResyncOffset` 校验标准标志位与流 ID 上界（`<= 1_000_000`），避免错位 ASCII 字节引发假命中，同时支持完整 `HEADERS` 后接不足 9 字节残帧的重同步；
+  - 已建立 HPACK 上下文的流若单次 `decoder.read` 异常，改用 `Http2HeaderDecoder.decodePartial` 尽力保留静态与字面量头（如 `:method` / `:path` / `:authority`）并继续给出 HPACK 错误提示；
+  - 修复 `recordOpaque` 未显式设置方向导致读写均显示默认“请求”的问题，改为按实际方向标注“发送 / 接收”。
+- **缺路径 HTTP/2 流展示**（`AppI18n.kt`、`UiLabels.kt`、`Components.kt`、`PacketDetail.kt`、`DiffUi.kt`、`HistoryFavoritesUi.kt`、`MainActivity.kt`、`WebInspectorServer.kt`、`RequestFilter.kt` 及四语言 `strings.xml`）：
+  - 保留底层 `HTTP/2 stream N` 占位值以兼容既有导出/历史记录，展示层在不伪造路径的前提下按已知响应/请求内容类型显示为「未捕获路径 · gRPC」（四语言同步），并在副标题/详情页保留 `流 #N` 标识；支持按友好文案搜索。
+
+### 自动验证结果
+- **原生与 Go 单测**：`./native/apk-uprobes/build.sh`、`go test -v ./...`、`go vet ./...` 全部通过（含新增 `SSL_write_early_data` 符号发现单测）。
+- **Android 构建 / 单测 / Lint**：`./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain` 全部通过：
+  - `:app:testDebugUnitTest`：**200** 项测试通过（新增 6 项覆盖对向 HTTP/2 纠偏、preface 前缀重同步、单 `HEADERS` + 残帧重同步、HPACK 失败部分头兜底、不透明 TLS 方向及四语言缺路径展示），`0` 失败、`0` 跳过；
+  - `:app:lintDebug`：**0** 错误，`0` 翻译/格式化/无用资源告警；
+  - `:app:assembleDebug` 成功生成 `app/build/outputs/apk/debug/app-debug.apk`（75 MB）。
+
+### 未通过 / 环境受限项
+- 当前远端 Linux 容器无 `/dev/kvm`、未安装 Android `emulator` 及 AVD 镜像，且 `adb devices -l` 无已连接真机；因此**未在模拟器或物理真机上执行 Bilibili `cm.bilibili.com` 实机抓包回归与界面截图核验**，需在有真机或 KVM 模拟器的本地环境覆盖安装最新 APK 后复测确认。
+
+

@@ -227,7 +227,7 @@ fun FavoritesSheet(
                 Text(item.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (item.note.isNotBlank()) Text(item.note, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(displayHost(packet.host) + displayPath(packet.path), style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                Text(displayHostAndPath(packet), style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 SmallLabel(displayDate(item.savedAtMs))
             }

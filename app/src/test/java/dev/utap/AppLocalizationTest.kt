@@ -226,4 +226,38 @@ class AppLocalizationTest {
             server.stop()
         }
     }
+
+    @Test
+    fun displayPacketPathLocalizesPlaceholderHttp2Streams() {
+        val grpcPacket = Packet(
+            id = 1L, app = "bilibili", host = "cm.bilibili.com", path = "HTTP/2 stream 5",
+            method = "RESP", status = 200, protocol = "HTTP/2", bytes = 565, pid = 100,
+            request = "", responseHeaders = ":status: 200\ncontent-type: application/grpc",
+            streamId = 5,
+        )
+        val barePacket = grpcPacket.copy(id = 2L, path = "HTTP/2 stream 7", responseHeaders = ":status: 200", streamId = 7)
+        val normalPacket = grpcPacket.copy(id = 3L, path = "/x/v2/feed", method = "GET")
+
+        AppI18n.withLang(AppLang.EN) {
+            assertEquals("Path not captured · gRPC", AppI18n.displayPacketPath(grpcPacket))
+            assertEquals("Path not captured · gRPC (HTTP/2 stream #5)", AppI18n.displayPacketPath(grpcPacket, includeStreamId = true))
+            assertEquals("Path not captured", AppI18n.displayPacketPath(barePacket))
+            assertEquals("/x/v2/feed", AppI18n.displayPacketPath(normalPacket))
+        }
+        AppI18n.withLang(AppLang.ZH_CN) {
+            assertEquals("未捕获路径 · gRPC", AppI18n.displayPacketPath(grpcPacket))
+            assertEquals("未捕获路径 · gRPC（HTTP/2 流 #5）", AppI18n.displayPacketPath(grpcPacket, includeStreamId = true))
+            assertEquals("未捕获路径", AppI18n.displayPacketPath(barePacket))
+        }
+        AppI18n.withLang(AppLang.ZH_TW) {
+            assertEquals("未擷取路徑 · gRPC", AppI18n.displayPacketPath(grpcPacket))
+            assertEquals("未擷取路徑 · gRPC（HTTP/2 串流 #5）", AppI18n.displayPacketPath(grpcPacket, includeStreamId = true))
+        }
+        AppI18n.withLang(AppLang.JA) {
+            assertEquals("パス未取得 · gRPC", AppI18n.displayPacketPath(grpcPacket))
+            assertEquals("パス未取得 · gRPC（HTTP/2 ストリーム #5）", AppI18n.displayPacketPath(grpcPacket, includeStreamId = true))
+        }
+        assertTrue(RequestFilter(query = "未捕获路径").matches(grpcPacket))
+        assertTrue(RequestFilter(query = "gRPC").matches(grpcPacket))
+    }
 }

@@ -55,7 +55,7 @@ data class RequestFilter(
         if (onlyIssues && !hasIssue(p)) return false
         if(kinds.isNotEmpty() && responseKind(p) !in kinds && requestKind(p) !in kinds) return false
         if(query.isNotBlank()) {
-            val metadata="${PacketActions.url(p)} ${p.host} ${p.path} ${p.app} ${p.packageName} ${p.method} ${p.pid} ${p.uid}"
+            val metadata="${PacketActions.url(p)} ${p.host} ${p.path} ${AppI18n.displayPacketPath(p)} ${p.app} ${p.packageName} ${p.method} ${p.pid} ${p.uid}"
             val haystack=when(area) {SearchArea.URL -> metadata;SearchArea.HEADERS -> p.requestHeaders+"\n"+p.responseHeaders;SearchArea.BODY -> p.request.substringAfter("\n\n","")+"\n"+p.response.substringAfter("\n\n","");SearchArea.ALL -> metadata+"\n"+p.request+"\n"+p.response}
             return if (useRegex) regex?.getOrNull()?.containsMatchIn(haystack) == true
             else haystack.contains(query, ignoreCase = !caseSensitive)

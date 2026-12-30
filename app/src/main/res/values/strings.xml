@@ -63,6 +63,10 @@
     <string name="common_unknown_host">Unknown target</string>
     <string name="common_unknown_app_pid">Unknown app · PID %1$d</string>
     <string name="common_unknown_tls_path">Unrecognized TLS plaintext</string>
+    <string name="common_missing_path">Path not captured</string>
+    <string name="common_missing_path_kind">Path not captured · %1$s</string>
+    <string name="common_missing_path_stream">%1$s (HTTP/2 stream #%2$d)</string>
+    <string name="common_stream_tag">stream #%1$d</string>
     <string name="common_direction_send">Send</string>
     <string name="common_direction_receive">Receive</string>
     <string name="common_now">Now</string>

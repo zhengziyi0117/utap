@@ -147,18 +147,27 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
                 c.startSeen = true
                 c.isHttp2 = true
                 d.pending = d.pending.copyOfRange(PREFACE.size, d.pending.size)
-                val peer = if (chunk.read) c.write else c.read
-                if (peer.protocol == 2 && peer.note.isBlank()) peer.known = true
+                promotePeerToHttp2(c, chunk.read)
             }
             if (!c.isHttp2 && d.pending.size < 9) {
                 if (chunk.original > chunk.data.size) d.loseBytes(AppI18n.tlsGapStartIncomplete())
                 return
             }
             if (!c.isHttp2) {
-                val b = d.pending
-                val type = b[3].toInt() and 255
-                c.isHttp2 = recognizableFrameType(type) && validFrameHeader(u24(b, 0), type,
-                    b[4].toInt(), ((b[5].toInt() and 127) shl 24) or u24(b, 6), d.frameLimit(c.startSeen))
+                val prefacePos = if (!chunk.read) findPrefaceOffset(d.pending) else -1
+                if (prefacePos > 0) {
+                    recordOpaque(c, chunk, d.pending.copyOfRange(0, prefacePos), AppI18n.http2FrameResync())
+                    c.startSeen = true
+                    c.isHttp2 = true
+                    d.pending = d.pending.copyOfRange(prefacePos + PREFACE.size, d.pending.size)
+                    promotePeerToHttp2(c, chunk.read)
+                } else {
+                    val b = d.pending
+                    val type = b[3].toInt() and 255
+                    c.isHttp2 = recognizableFrameType(type) && validFrameHeader(u24(b, 0), type,
+                        b[4].toInt(), ((b[5].toInt() and 127) shl 24) or u24(b, 6), d.frameLimit(c.startSeen))
+                    if (c.isHttp2) promotePeerToHttp2(c, chunk.read)
+                }
             }
             d.protocol = if (c.isHttp2) 2 else 1
             if (d.protocol == 2) {
@@ -185,6 +194,16 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
         d.known = c.startSeen && d.note.isBlank()
         val frames = d.frames
         while (frames.size >= 9) {
+            if (!chunk.read && startsWithPreface(frames)) {
+                frames.skip(PREFACE.size.toLong())
+                c.startSeen = true
+                d.decoder.reset()
+                d.block = null
+                d.note = ""
+                d.known = true
+                promotePeerToHttp2(c, false)
+                continue
+            }
             fun octet(i: Long) = frames[i].toInt() and 255
             val length = (octet(0) shl 16) or (octet(1) shl 8) or octet(2)
             val type = octet(3)
@@ -192,6 +211,18 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
             val stream = ((octet(5) and 127) shl 24) or (octet(6) shl 16) or (octet(7) shl 8) or octet(8)
             if (!validFrameHeader(length, type, flags, stream, d.frameLimit(c.startSeen))) {
                 val raw = frames.readByteArray()
+                val prefacePos = if (!chunk.read) findPrefaceOffset(raw) else -1
+                if (prefacePos > 0) {
+                    recordOpaque(c, chunk, raw.copyOfRange(0, prefacePos), AppI18n.http2FrameResync())
+                    c.startSeen = true
+                    d.decoder.reset()
+                    d.block = null
+                    d.note = ""
+                    d.known = true
+                    promotePeerToHttp2(c, false)
+                    frames.write(raw, prefacePos + PREFACE.size, raw.size - prefacePos - PREFACE.size)
+                    continue
+                }
                 val resync = findHttp2ResyncOffset(raw, d.frameLimit(c.startSeen))
                 if (resync > 0) {
                     d.loseContext(AppI18n.http2FrameResync())
@@ -298,7 +329,8 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
         val fallbackHost = c.sni.ifBlank { c.peer }
         val m = cached ?: Http1Message(Packet(sequence++, timestamp=now(), app="PID ${chunk.pid}",
             host=fallbackHost.ifBlank { AppI18n.unknownHost() }, path=AppI18n.unknownTlsPath(), method="TLS", protocol="TLS", bytes=0,
-            pid=chunk.pid, uid=chunk.uid, request="", connectionId=chunk.connection, threadName=chunk.thread,
+            pid=chunk.pid, uid=chunk.uid, request="", direction=if (chunk.read) AppI18n.directionReceive() else AppI18n.directionSend(),
+            connectionId=chunk.connection, threadName=chunk.thread,
             nativeTimestamp=chunk.nativeTime), now()).also { if (chunk.read) c.opaqueRead=it else c.opaqueWrite=it }
         if (AppI18n.isUnknownHost(m.resolvedHost) && fallbackHost.isNotBlank()) m.resolvedHost = fallbackHost
         m.note = note
@@ -506,8 +538,17 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
             if (d.known) d.decoder.read(bytes) else decodeUnknown(d, m, bytes)
         } catch (error: Exception) {
             d.loseContext(AppI18n.hpackDecodeFailed(error.message))
-            m.addNote(d.note)
-            emptyMap()
+            val partial = runCatching { Http2HeaderDecoder.decodePartial(bytes) }.getOrNull()
+            if (partial != null && partial.headers.isNotEmpty()) {
+                val detail = if (partial.missingDynamicCount > 0)
+                    AppI18n.hpackPartialMissingDynamic(partial.missingDynamicCount)
+                else AppI18n.hpackPartialIncompleteCheck()
+                m.addNote("${d.note}：$detail")
+                partial.headers
+            } else {
+                m.addNote(d.note)
+                emptyMap()
+            }
         }
         (if(chunk.read && !d.blockPush) m.responseHeaders else m.requestHeaders).putAll(headers)
         if(chunk.read && !d.blockPush) m.durationMs=(now()-m.startTime).coerceAtLeast(0).toInt()
@@ -516,6 +557,41 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
             m.addNote(AppI18n.http2ServerPush())
         }
         if(d.blockEnd) { if(chunk.read) { m.responseEnd=true; m.durationMs=(now()-m.startTime).coerceAtLeast(0).toInt() } else m.requestEnd=true }
+    }
+    private fun promotePeerToHttp2(c: Connection, read: Boolean) {
+        val peer = if (read) c.write else c.read
+        if (peer.protocol == 2) {
+            if (c.startSeen && peer.note.isBlank()) peer.known = true
+            return
+        }
+        if (peer.protocol != 1 || peer.http1 != null || c.requests.isNotEmpty() || c.webSocketMessage != null) return
+        peer.protocol = 2
+        val hadOpaque = if (read) c.opaqueWrite != null else c.opaqueRead != null
+        if (hadOpaque) {
+            peer.loseContext(peer.note.ifBlank { AppI18n.hpackHistoryMissing() })
+        }
+        if (peer.pending.isNotEmpty()) {
+            peer.frames.write(peer.pending)
+            peer.pending = byteArrayOf()
+        }
+    }
+    private fun startsWithPreface(frames: Buffer): Boolean {
+        if (frames.size < PREFACE.size) return false
+        for (i in PREFACE.indices) {
+            if (frames[i.toLong()] != PREFACE[i]) return false
+        }
+        return true
+    }
+    private fun findPrefaceOffset(bytes: ByteArray): Int {
+        if (bytes.size < PREFACE.size) return -1
+        val limit = bytes.size - PREFACE.size
+        outer@ for (pos in 1..limit) {
+            for (i in PREFACE.indices) {
+                if (bytes[pos + i] != PREFACE[i]) continue@outer
+            }
+            return pos
+        }
+        return -1
     }
     private fun publish(m: Message) {
         fun headers(h: Map<String,String>)=h.entries.joinToString("\n") { "${it.key}: ${it.value}" }
@@ -547,9 +623,19 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
             .find(text, fromIndex)
         return match?.range?.first ?: -1
     }
+    private fun validResyncFlags(type: Int, flags: Int): Boolean = when (type) {
+        0 -> (flags and 0x09) == flags
+        1 -> (flags and 0x2d) == flags
+        2, 3, 7, 8 -> flags == 0
+        4, 6 -> (flags and 0x01) == flags
+        5 -> (flags and 0x0c) == flags
+        9 -> (flags and 0x04) == flags
+        else -> true
+    }
     private fun findHttp2ResyncOffset(bytes: ByteArray, maxFrameSize: Int): Int {
         if (bytes.size < 10) return -1
         val coreTypes = setOf(0, 1, 3, 4, 6, 7, 8)
+        val maxResyncStream = 1_000_000
         for (pos in 1..(bytes.size - 9)) {
             if ((bytes[pos + 5].toInt() and 0x80) != 0) continue
             val len = u24(bytes, pos)
@@ -557,7 +643,7 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
             if (type !in coreTypes) continue
             val flags = bytes[pos + 4].toInt() and 255
             val stream = ((bytes[pos + 5].toInt() and 127) shl 24) or u24(bytes, pos + 6)
-            if (!validFrameHeader(len, type, flags, stream, maxFrameSize)) continue
+            if (stream > maxResyncStream || !validResyncFlags(type, flags) || !validFrameHeader(len, type, flags, stream, maxFrameSize)) continue
             val next = pos + 9 + len
             if (next > bytes.size) continue
             if (next + 9 <= bytes.size) {
@@ -566,10 +652,11 @@ class TlsStreamParser(private val emit: (Packet) -> Unit, private val now: () ->
                 val nextType = bytes[next + 3].toInt() and 255
                 val nextFlags = bytes[next + 4].toInt() and 255
                 val nextStream = ((bytes[next + 5].toInt() and 127) shl 24) or u24(bytes, next + 6)
-                if (recognizableFrameType(nextType) && validFrameHeader(nextLen, nextType, nextFlags, nextStream, maxFrameSize)) {
+                if (nextStream <= maxResyncStream && recognizableFrameType(nextType) && validResyncFlags(nextType, nextFlags) &&
+                    validFrameHeader(nextLen, nextType, nextFlags, nextStream, maxFrameSize)) {
                     return pos
                 }
-            } else if (next == bytes.size && type == 1 && (flags and 4) != 0 && len > 0) {
+            } else if (type == 1 && (flags and 4) != 0 && len > 0) {
                 var start = pos + 9
                 val padding = if ((flags and 8) != 0) bytes[start++].toInt() and 255 else 0
                 if ((flags and 32) != 0) start += 5

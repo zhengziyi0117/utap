@@ -428,4 +428,101 @@ class TlsStreamParserTest {
         assertEquals("recovered", String(Base64.getDecoder().decode(stream3.requestBodyBase64)))
         assertTrue(stream3.requestComplete)
     }
+
+    @Test fun writeMisclassifiedAsHttp1PromotesToHttp2WhenReadConfirmsHttp2() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        // Client write starts with misaligned non-HTTP/1 bytes (e.g., mid-frame tail) -> classified as HTTP/1 opaque.
+        val garbage = ByteArray(20) { (0xa0 + it).toByte() }
+        parser.accept(chunk(garbage, seq = 1, read = false, conn = "h2-promote", started = true).copy(sni = "cm.bilibili.com"))
+        // Server read confirms HTTP/2 with SETTINGS + gRPC response on stream 1.
+        val grpcRespHeaders = byteArrayOf(0x88.toByte(), 0x0f, 16, 16) + "application/grpc".toByteArray() // static index 31 = content-type
+        parser.accept(
+            chunk(frame(4, 0, 0, byteArrayOf()) + frame(1, 5, 1, grpcRespHeaders), seq = 1, read = true, conn = "h2-promote", started = true)
+                .copy(sni = "cm.bilibili.com")
+        )
+        // Subsequent client write on stream 3 must now parse as HTTP/2 instead of staying locked in HTTP/1 opaque.
+        val reqHeaders = byteArrayOf(0x83.toByte()) + literal(1, "cm.bilibili.com") + literal(4, "/bilibili.app.resource.v1.Module/List")
+        parser.accept(chunk(frame(1, 4, 3, reqHeaders) + frame(0, 1, 3, byteArrayOf(0, 0, 0, 0, 0)), seq = 2, read = false, conn = "h2-promote", started = true))
+        parser.accept(chunk(frame(1, 5, 3, grpcRespHeaders), seq = 2, read = true, conn = "h2-promote", started = true))
+        parser.flush()
+
+        val opaque = packets.values.single { it.protocol == "TLS" }
+        assertEquals("发送", opaque.direction)
+        assertEquals("cm.bilibili.com", opaque.host)
+
+        val stream1 = packets.values.single { it.streamId == 1 }
+        assertEquals("HTTP/2 stream 1", stream1.path)
+        assertEquals("未捕获路径 · gRPC", AppI18n.displayPacketPath(stream1))
+        assertEquals("未捕获路径 · gRPC（HTTP/2 流 #1）", AppI18n.displayPacketPath(stream1, includeStreamId = true))
+
+        val stream3 = packets.values.single { it.streamId == 3 }
+        assertEquals("POST", stream3.method)
+        assertEquals("cm.bilibili.com", stream3.host)
+        assertEquals("/bilibili.app.resource.v1.Module/List", stream3.path)
+        assertEquals(200, stream3.status)
+        assertTrue(stream3.requestComplete)
+        assertTrue(stream3.responseComplete)
+    }
+
+    @Test fun writeWithLeadingGarbageBeforePrefaceRecoversCleanHttp2() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        val noise = byteArrayOf(0xde.toByte(), 0xad.toByte(), 0xbe.toByte(), 0xef.toByte(), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06)
+        val h1 = frame(1, 5, 1, byteArrayOf(0x83.toByte()) + literal(0x41, "preface-resync.test") + literal(4, "/one"))
+        val h3 = frame(1, 5, 3, byteArrayOf(0x83.toByte()) + dynamic62 + literal(4, "/two"))
+        parser.accept(chunk(noise + preface + frame(4, 0, 0, byteArrayOf()) + h1 + h3, seq = 1, conn = "h2-preface-resync", started = false))
+        parser.flush()
+
+        val s1 = packets.values.single { it.streamId == 1 }
+        val s3 = packets.values.single { it.streamId == 3 }
+        assertEquals("preface-resync.test", s1.host)
+        assertEquals("/one", s1.path)
+        assertEquals("preface-resync.test", s3.host)
+        assertEquals("/two", s3.path)
+        assertTrue(s3.decodingNote.isEmpty())
+    }
+
+    @Test fun http2ResyncsSingleHeadersFrameFollowedByPartialNextFrame() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        parser.accept(chunk(frame(1, 5, 1, literal(0x41, "first.test")), seq = 1, conn = "h2-partial-tail"))
+        val garbage = byteArrayOf(0xff.toByte(), 0xff.toByte(), 0xff.toByte(), 0x77, 0x00, 0x00, 0x00, 0x00, 0x01)
+        val recoveredHeaders = frame(1, 4, 5, byteArrayOf(0x83.toByte()) + literal(1, "tail.test") + literal(4, "/grpc/call"))
+        val partialNextFrame = byteArrayOf(0x00, 0x00, 0x10, 0x00) // only 4 bytes of next DATA frame
+        parser.accept(chunk(garbage + recoveredHeaders + partialNextFrame, seq = 2, conn = "h2-partial-tail"))
+        parser.flush()
+
+        val stream5 = packets.values.single { it.streamId == 5 }
+        assertEquals("POST", stream5.method)
+        assertEquals("tail.test", stream5.host)
+        assertEquals("/grpc/call", stream5.path)
+    }
+
+    @Test fun knownStreamHpackFailureStillRecoversStaticAndLiteralHeaders() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        // Empty dynamic table: index 62 (0xbe) fails full OkHttp HPACK decoding, but static :method=POST and literal :path=/v1/recover must survive.
+        val block = byteArrayOf(0x83.toByte()) + dynamic62 + literal(4, "/v1/recover")
+        parser.accept(chunk(frame(1, 5, 1, block), seq = 1, conn = "h2-hpack-fallback", started = true).copy(sni = "fallback.test"))
+        parser.flush()
+
+        val stream1 = packets.values.single { it.streamId == 1 }
+        assertEquals("POST", stream1.method)
+        assertEquals("/v1/recover", stream1.path)
+        assertEquals("fallback.test", stream1.host)
+        assertTrue(stream1.decodingNote.contains("HPACK"))
+    }
+
+    @Test fun opaqueReadAndWriteReportDistinctDirections() {
+        val packets = linkedMapOf<Long, Packet>()
+        val parser = TlsStreamParser({ packets[it.id] = it })
+        parser.accept(chunk(ByteArray(24) { 0x41 }, seq = 1, read = false, conn = "opaque-dir", started = false))
+        parser.accept(chunk(ByteArray(24) { 0x42 }, seq = 1, read = true, conn = "opaque-dir", started = false))
+        parser.flush()
+
+        val list = packets.values.toList()
+        assertEquals(2, list.size)
+        assertEquals(setOf("发送", "接收"), list.map { it.direction }.toSet())
+    }
 }

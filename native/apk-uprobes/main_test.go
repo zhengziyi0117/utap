@@ -374,6 +374,23 @@ func TestCollectSSLProbes(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("discovers SSL_write_early_data as write_ex probe", func(t *testing.T) {
+		dyn := []testSymSpec{
+			{name: "SSL_write_early_data", value: 0x1180, shndx: 1, bind: elf.STB_GLOBAL, typ: elf.STT_FUNC},
+		}
+		data := buildMinimalAArch64ELF(t, dyn, nil)
+		ef, err := elf.NewFile(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("elf.NewFile: %v", err)
+		}
+		defer ef.Close()
+		got := collectSSLProbes(ef, 0)
+		want := []sslProbe{{kind: "write_ex", offset: 0x1180}}
+		if len(got) != 1 || got[0] != want[0] {
+			t.Fatalf("collectSSLProbes = %+v, want %+v", got, want)
+		}
+	})
 }
 
 func TestProcNetPeerParsing(t *testing.T) {

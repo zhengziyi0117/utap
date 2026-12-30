@@ -74,8 +74,41 @@ object AppI18n {
     fun unknownHost(): String = pick("Unknown target", "未知目标", "未知目標", "不明なホスト")
     fun isUnknownHost(host: String): Boolean = host.isBlank() || host in unknownHosts
 
+    private val placeholderHttp2Path = Regex("^HTTP/2 stream (\\d+)$")
+
     fun unknownTlsPath(): String = pick("Unrecognized TLS plaintext", "未识别 TLS 明文", "未識別 TLS 明文", "未識別 TLS 平文")
     fun isUnknownTlsPath(path: String): Boolean = path in unknownTlsPaths
+
+    fun isPlaceholderHttp2Path(path: String): Boolean = placeholderHttp2Path.matches(path)
+    fun placeholderHttp2StreamId(path: String): Int? =
+        placeholderHttp2Path.matchEntire(path)?.groupValues?.get(1)?.toIntOrNull()
+
+    fun missingPathLabel(): String = pick("Path not captured", "未捕获路径", "未擷取路徑", "パス未取得")
+    fun missingPathWithKind(kindLabel: String): String = pick(
+        "Path not captured · $kindLabel",
+        "未捕获路径 · $kindLabel",
+        "未擷取路徑 · $kindLabel",
+        "パス未取得 · $kindLabel",
+    )
+    fun missingPathDetail(kindLabel: String?, streamId: Int?): String {
+        val base = if (!kindLabel.isNullOrBlank()) missingPathWithKind(kindLabel) else missingPathLabel()
+        return if (streamId != null) pick(
+            "$base (HTTP/2 stream #$streamId)",
+            "$base（HTTP/2 流 #$streamId）",
+            "$base（HTTP/2 串流 #$streamId）",
+            "$base（HTTP/2 ストリーム #$streamId）",
+        ) else base
+    }
+    fun displayPacketPath(packet: Packet, includeStreamId: Boolean = false): String {
+        if (isUnknownTlsPath(packet.path)) return unknownTlsPath()
+        if (isPlaceholderHttp2Path(packet.path)) {
+            val kind = RequestFilter.responseKind(packet) ?: RequestFilter.requestKind(packet)
+            val streamId = packet.streamId ?: placeholderHttp2StreamId(packet.path)
+            return if (includeStreamId) missingPathDetail(kind?.label, streamId)
+            else kind?.let { missingPathWithKind(it.label) } ?: missingPathLabel()
+        }
+        return packet.path
+    }
 
     fun unknownApp(): String = pick("Unknown app", "未知应用", "未知應用程式", "不明なアプリ")
     fun isUnknownApp(app: String) = app.isBlank() || app in unknownApps

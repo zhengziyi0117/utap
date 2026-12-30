@@ -92,7 +92,7 @@ private data class RenderedBody(val text: String, val structured: Boolean)
     val colors = MaterialTheme.colorScheme
     val appDisplay = displayAppName(packet)
     val hostDisplay = displayHost(packet.host)
-    val pathDisplay = displayPath(packet.path)
+    val pathDisplay = displayPath(packet, includeStreamId = true)
     val directionDisplay = displayDirection(packet.direction)
     LaunchedEffect(copiedKey) {
         if (copiedKey.isNotEmpty()) {

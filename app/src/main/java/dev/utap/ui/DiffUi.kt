@@ -147,7 +147,7 @@ private fun PacketSummary(label: String, packet: Packet, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text("$label  ${packet.method}  ${packet.status ?: "—"}", style = MaterialTheme.typography.titleSmall)
         Text(displayHost(packet.host), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        SmallLabel(displayPath(packet.path), maxLines = 2)
+        SmallLabel(displayPath(packet, includeStreamId = true), maxLines = 2)
         SmallLabel(packet.durationMs?.let { "$it ms" } ?: stringResource(R.string.diff_unknown_latency))
         if (packet.truncated) Tag(stringResource(R.string.diff_capture_truncated), TagTone.Warning)
     }

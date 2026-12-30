@@ -281,7 +281,8 @@ private fun rememberResponseThumbnail(packet: Packet): ImageBitmap? {
     val background = if (selected) colors.secondaryContainer.copy(alpha = .45f) else highlightColors?.second ?: Color.Transparent
     val textModifier = if (dimmedAsRead) Modifier.alpha(.60f) else Modifier
     val thumbnail = rememberResponseThumbnail(packet)
-    val shownPath = displayPath(packet.path)
+    val shownPath = displayPath(packet)
+    val isLiteralPath = !AppI18n.isUnknownTlsPath(packet.path) && !AppI18n.isPlaceholderHttp2Path(packet.path)
     val statusInk = when (statusColor(packet.status)) {
         TagTone.Success -> LocalUTapColors.current.success
         TagTone.Info -> LocalUTapColors.current.info
@@ -327,7 +328,8 @@ private fun rememberResponseThumbnail(packet: Packet): ImageBitmap? {
                     Text(packet.method, Modifier.widthIn(max = 96.dp), style = typography.labelLarge,
                         color = colors.primary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(shownPath.substringBefore('?') + if ('?' in shownPath) "?…" else "",
-                        Modifier.weight(1f, fill = false), style = typography.titleSmall, fontFamily = Mono,
+                        Modifier.weight(1f, fill = false), style = typography.titleSmall,
+                        fontFamily = if (isLiteralPath) Mono else null,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (isFavorited) Icon(Icons.Filled.Star, stringResource(R.string.packet_favorited), Modifier.size(14.dp), tint = LocalUTapColors.current.warning)
                     if (packet.truncated || packet.decodingNote.isNotBlank()) {
@@ -335,7 +337,7 @@ private fun rememberResponseThumbnail(packet: Packet): ImageBitmap? {
                             Modifier.size(16.dp), tint = LocalUTapColors.current.warning)
                     }
                 }
-                if (!compact) SmallLabel(displayHost(packet.host), maxLines = 1)
+                if (!compact) SmallLabel(displayHostLine(packet), maxLines = 1)
             }
             if (thumbnail != null) {
                 Image(thumbnail, stringResource(R.string.packet_response_thumb), Modifier.size(28.dp).clip(MaterialTheme.shapes.extraSmall),

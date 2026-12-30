@@ -119,6 +119,46 @@ fun displayPath(path: String): String =
     if (AppI18n.isUnknownTlsPath(path)) stringResource(R.string.common_unknown_tls_path) else path
 
 @Composable
+fun displayPath(packet: Packet, includeStreamId: Boolean = false): String {
+    if (AppI18n.isUnknownTlsPath(packet.path)) return stringResource(R.string.common_unknown_tls_path)
+    if (AppI18n.isPlaceholderHttp2Path(packet.path)) {
+        val kind = RequestFilter.responseKind(packet) ?: RequestFilter.requestKind(packet)
+        val kindLabel = kind?.displayLabel()
+        val base = if (!kindLabel.isNullOrBlank()) {
+            stringResource(R.string.common_missing_path_kind, kindLabel)
+        } else {
+            stringResource(R.string.common_missing_path)
+        }
+        val streamId = packet.streamId ?: AppI18n.placeholderHttp2StreamId(packet.path)
+        return if (includeStreamId && streamId != null) {
+            stringResource(R.string.common_missing_path_stream, base, streamId)
+        } else {
+            base
+        }
+    }
+    return packet.path
+}
+
+@Composable
+fun displayHostLine(packet: Packet): String {
+    val host = displayHost(packet.host)
+    if (AppI18n.isPlaceholderHttp2Path(packet.path)) {
+        val streamId = packet.streamId ?: AppI18n.placeholderHttp2StreamId(packet.path)
+        if (streamId != null) {
+            return "$host · ${stringResource(R.string.common_stream_tag, streamId)}"
+        }
+    }
+    return host
+}
+
+@Composable
+fun displayHostAndPath(packet: Packet): String {
+    val host = displayHost(packet.host)
+    val path = displayPath(packet)
+    return if (path.startsWith("/") || path.startsWith("?")) "$host$path" else "$host · $path"
+}
+
+@Composable
 fun displayDirection(direction: String): String = AppI18n.displayDirection(direction)
 
 @Composable

@@ -116,6 +116,7 @@ class WebInspectorServer(
                             put("packageName", p.packageName)
                             put("host", p.host)
                             put("path", p.path)
+                            put("displayPath", AppI18n.displayPacketPath(p))
                             put("method", p.method)
                             put("status", p.status ?: JSONObject.NULL)
                             put("protocol", p.protocol)
@@ -153,6 +154,7 @@ class WebInspectorServer(
                             put("threadName", p.threadName)
                             put("host", p.host)
                             put("path", p.path)
+                            put("displayPath", AppI18n.displayPacketPath(p, includeStreamId = true))
                             put("url", PacketActions.url(p))
                             put("method", p.method)
                             put("status", p.status ?: JSONObject.NULL)
@@ -670,7 +672,7 @@ function renderList(){
     +'<td class="'+methodCls(p.method)+'">'+esc(p.method)+'</td>'
     +'<td><span class="badge '+statusCls(p.status)+'">'+esc(p.status??p.direction)+'</span></td>'
     +'<td title="'+esc(p.host)+'">'+esc(p.host)+'</td>'
-    +'<td title="'+esc(p.path)+'">'+esc(p.path)+'</td>'
+    +'<td title="'+esc(p.displayPath||p.path)+'">'+esc(p.displayPath||p.path)+'</td>'
     +'<td style="color:var(--muted)">'+esc(p.kind)+'</td>'
     +'<td style="color:var(--muted)">'+fmtBytes(p.bytes)+'</td>'
     +'<td style="color:var(--muted)">'+(p.durationMs!=null?p.durationMs+'ms':'-')+'</td></tr>').join('');

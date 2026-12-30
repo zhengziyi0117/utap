@@ -62,6 +62,10 @@
     <string name="common_unknown_host">未知目标</string>
     <string name="common_unknown_app_pid">未知应用 · PID %1$d</string>
     <string name="common_unknown_tls_path">未识别 TLS 明文</string>
+    <string name="common_missing_path">未捕获路径</string>
+    <string name="common_missing_path_kind">未捕获路径 · %1$s</string>
+    <string name="common_missing_path_stream">%1$s（HTTP/2 流 #%2$d）</string>
+    <string name="common_stream_tag">流 #%1$d</string>
     <string name="common_direction_send">发送</string>
     <string name="common_direction_receive">接收</string>
     <string name="common_now">现在</string>

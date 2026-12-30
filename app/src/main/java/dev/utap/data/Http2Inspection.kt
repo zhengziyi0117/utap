@@ -5,7 +5,10 @@ internal fun recognizableFrameType(type: Int) = type in 0..10 || type == 12 || t
 internal fun validFrameHeader(length: Int, type: Int, flags: Int, stream: Int, maxFrameSize: Int): Boolean {
     if (length > maxFrameSize) return false
     return when (type) {
-        0, 1, 5, 9 -> stream > 0
+        0 -> stream > 0 && (flags and 8 == 0 || length >= 1)
+        1 -> stream > 0 && length >= (if (flags and 8 != 0) 1 else 0) + (if (flags and 32 != 0) 5 else 0)
+        5 -> stream > 0 && length >= 4 + (if (flags and 8 != 0) 1 else 0)
+        9 -> stream > 0
         2 -> stream > 0 && length == 5
         3 -> stream > 0 && length == 4
         4 -> stream == 0 && length % 6 == 0 && (flags and 1 == 0 || length == 0)

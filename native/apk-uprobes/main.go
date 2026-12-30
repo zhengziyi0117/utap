@@ -644,7 +644,7 @@ func sslSymbolKind(name string) string {
 		return "write"
 	case "SSL_read_ex":
 		return "read_ex"
-	case "SSL_write_ex":
+	case "SSL_write_ex", "SSL_write_early_data":
 		return "write_ex"
 	case "SSL_set_tlsext_host_name":
 		return "sni"

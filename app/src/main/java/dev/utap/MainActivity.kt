@@ -165,7 +165,7 @@ private fun CapturePipOverlay(state: UiState) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Tag(packet.status?.toString() ?: "—", statusColor(packet.status))
                     Text(packet.method, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                    Text(displayHost(packet.host) + displayPath(packet.path), style = MaterialTheme.typography.labelSmall,
+                    Text(displayHostAndPath(packet), style = MaterialTheme.typography.labelSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
