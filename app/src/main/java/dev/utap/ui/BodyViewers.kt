@@ -252,7 +252,7 @@ private fun expandTwoLevels(root: Any): Set<String> {
 /** Render only captured bytes. No JavaScript, navigation, network, file or content access. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable private fun OfflineDocument(source: String,mime: String) {
-    var render by remember(source) {mutableStateOf(false)}
+    var render by remember(source, mime) {mutableStateOf(false)}
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         SmallLabel(stringResource(if(render) R.string.viewer_offline_on else R.string.viewer_offline_off),Modifier.weight(1f))
         TextButton(onClick={render=!render}) {Text(stringResource(if(render) R.string.viewer_view_source else R.string.viewer_render_offline))}
@@ -266,6 +266,7 @@ private fun expandTwoLevels(root: Any): Set<String> {
                 override fun shouldOverrideUrlLoading(view: WebView?,request: WebResourceRequest?)=true
                 override fun shouldInterceptRequest(view: WebView?,request: WebResourceRequest?)=WebResourceResponse("text/plain","UTF-8",ByteArrayInputStream(byteArrayOf()))
             }
+            loadDataWithBaseURL("https://utap.invalid/", source, mime, "UTF-8", null)
         }
-    },update={web ->web.loadDataWithBaseURL("https://utap.invalid/",source,mime,"UTF-8",null)},onRelease={it.stopLoading();it.destroy()})
+    },onRelease={it.stopLoading();it.destroy()})
 }

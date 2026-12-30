@@ -4,6 +4,7 @@ import android.content.Intent
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import android.content.ClipData
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.clickable
@@ -14,13 +15,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.text.TextLayoutResult
@@ -37,6 +45,7 @@ import dev.utap.R
 import dev.utap.data.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -71,21 +80,34 @@ private data class RenderedBody(val text: String, val structured: Boolean)
     cryptoRules: List<CryptoRule> = emptyList(),
     onExportSingleHar: ((Packet) -> Unit)? = null,
     onSaveBodyBytes: ((suggestedName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
+    expanded: Boolean = false,
 ) {
     val isWebSocket = packet.webSocketMessages.isNotEmpty() || packet.protocol.equals("WSS", true)
-    val tabs = remember(isWebSocket) { DetailTab.entries.filter { it != DetailTab.WEBSOCKET || isWebSocket } }
-    var selection by remember(packet.id) { mutableStateOf<DetailTab?>(null) }
-    val tab = selection?.takeIf { it in tabs } ?: when {
-        packet.webSocketMessages.isNotEmpty() -> DetailTab.WEBSOCKET
-        packet.response.isNotBlank() -> DetailTab.RESPONSE
-        else -> DetailTab.REQUEST
+    val cookies = remember(packet.requestHeaders, packet.responseHeaders) { CookieParser.parse(packet) }
+    val tabs = remember(isWebSocket, cookies.totalCount > 0) {
+        DetailTab.entries.filter {
+            when (it) {
+                DetailTab.WEBSOCKET -> isWebSocket
+                DetailTab.COOKIES -> cookies.totalCount > 0
+                else -> true
+            }
+        }
     }
+    // Live response and WebSocket updates must not take the reader off the current tab.
+    var selection by rememberSaveable(packet.id) {
+        mutableStateOf(when {
+            packet.webSocketMessages.isNotEmpty() -> DetailTab.WEBSOCKET
+            packet.response.isNotBlank() -> DetailTab.RESPONSE
+            else -> DetailTab.REQUEST
+        })
+    }
+    val tab = selection.takeIf { it in tabs } ?: DetailTab.REQUEST
+    val tabState = key(packet.id) { rememberSaveableStateHolder() }
     var domainMenu by remember(packet.id) { mutableStateOf(false) }
     var showReplay by remember(packet.id) { mutableStateOf(false) }
     var tools by remember(packet.id) { mutableStateOf<String?>(null) }
     var copiedKey by remember(packet.id, tab) { mutableStateOf("") }
     var codeMenu by remember(packet.id) { mutableStateOf(false) }
-    val cookies = remember(packet.id, packet.requestHeaders, packet.responseHeaders) { CookieParser.parse(packet) }
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -127,22 +149,26 @@ private data class RenderedBody(val text: String, val structured: Boolean)
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            AppAvatar(appDisplay, 32.dp, packet.packageName)
-            Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(hostDisplay, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                SmallLabel("${packet.method} · ${packet.status ?: directionDisplay} · ${formatBytes(packet.bytes)}" +
-                    packet.durationMs?.let { " · ${it}ms" }.orEmpty(), maxLines = 1)
-            }
+            Text(hostDisplay, Modifier.weight(1f),
+                style = if (expanded) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (onToggleFavorite != null) IconButton(onClick = onToggleFavorite) {
                 Icon(if (isFavorited) Icons.Filled.Star else Icons.Outlined.StarOutline,
                     stringResource(if (isFavorited) R.string.packet_unfavorite else R.string.packet_favorite),
                     tint = if (isFavorited) LocalUTapColors.current.warning else colors.onSurfaceVariant)
             }
+            if (expanded) IconButton(onClick = { showReplay = true }) {
+                Icon(Icons.AutoMirrored.Outlined.Send, stringResource(R.string.packet_edit_replay))
+            }
             Box {
                 IconButton(onClick = { domainMenu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.detail_more_actions), Modifier.size(22.dp)) }
                 DropdownMenu(expanded = domainMenu, onDismissRequest = { domainMenu = false }) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.detail_copy_code)) }, onClick = {
+                        domainMenu = false
+                        codeMenu = true
+                    })
                     DropdownMenuItem(text = { Text(stringResource(R.string.packet_only_domain)) }, onClick = { domainMenu = false; onDomain(packet.host, false) })
                     DropdownMenuItem(text = { Text(stringResource(R.string.packet_exclude_domain)) }, onClick = { domainMenu = false; onDomain(packet.host, true) })
                     DropdownMenuItem(text = { Text(stringResource(R.string.packet_copy_url)) }, onClick = {
@@ -163,56 +189,71 @@ private data class RenderedBody(val text: String, val structured: Boolean)
                         onExportSingleHar(packet)
                     })
                 }
+                DropdownMenu(expanded = codeMenu, onDismissRequest = { codeMenu = false }) {
+                    CodeLanguage.entries.forEach { language ->
+                        DropdownMenuItem(text = { Text(language.label) }, onClick = {
+                            codeMenu = false
+                            withCode(language) { copy("code:${language.name}", language.label, it) }
+                        })
+                    }
+                }
             }
             IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.detail_close), Modifier.size(22.dp)) }
         }
-        val scroll = key(packet.id) { rememberScrollState() }
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
+        AnimatedVisibility(visible = !expanded) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Tag(packet.method, methodColor(packet.method))
                     SelectionContainer {
-                        Text(pathDisplay, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = colors.onSurfaceVariant,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(pathDisplay, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalButton(onClick = { showReplay = true }) { Text(stringResource(R.string.packet_edit_replay)) }
-                    Box {
-                        OutlinedButton(onClick = { codeMenu = true }) {
-                            Text(stringResource(if (copiedKey.startsWith("code:")) R.string.detail_code_copied else R.string.detail_copy_code))
-                        }
-                        DropdownMenu(expanded = codeMenu, onDismissRequest = { codeMenu = false }) {
-                            CodeLanguage.entries.forEach { language ->
-                                DropdownMenuItem(text = { Text(language.label) }, onClick = {
-                                    codeMenu = false
-                                    withCode(language) { copy("code:${language.name}", language.label, it) }
-                                })
-                            }
-                        }
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Tag(packet.status?.toString() ?: directionDisplay, statusColor(packet.status))
+                    SmallLabel(listOfNotNull(packet.protocol, packet.durationMs?.let { "${it} ms" }, formatBytes(packet.bytes))
+                        .joinToString("  ·  "), maxLines = 1)
                 }
             }
-            PrimaryScrollableTabRow(edgePadding = 0.dp, selectedTabIndex = tabs.indexOf(tab), containerColor = colors.surfaceContainerLow) {
-                tabs.forEach { item ->
-                    val count = when (item) {
-                        DetailTab.WEBSOCKET -> packet.webSocketMessages.size
-                        DetailTab.COOKIES -> cookies.totalCount
-                        else -> 0
-                    }
-                    val base = stringResource(item.labelRes)
-                    val label = if (count > 0) "$base ($count)" else base
-                    Tab(selected = tab == item, onClick = { selection = item }, text = { Text(label, maxLines = 1) })
+        }
+        PrimaryScrollableTabRow(edgePadding = 0.dp, selectedTabIndex = tabs.indexOf(tab), containerColor = Color.Transparent) {
+            tabs.forEach { item ->
+                val count = when (item) {
+                    DetailTab.WEBSOCKET -> packet.webSocketMessages.size
+                    DetailTab.COOKIES -> cookies.totalCount
+                    else -> 0
                 }
+                val base = stringResource(item.labelRes)
+                val label = if (count > 0) "$base ($count)" else base
+                Tab(selected = tab == item, onClick = { selection = item }, text = { Text(label, maxLines = 1) },
+                    selectedContentColor = colors.primary, unselectedContentColor = colors.onSurfaceVariant)
             }
-            key(packet.id, tab) {
+        }
+        tabState.SaveableStateProvider("${packet.id}:${tab.name}") {
+            val scroll = when (tab) {
+                DetailTab.REQUEST, DetailTab.RESPONSE, DetailTab.RAW -> Modifier
+                else -> Modifier.verticalScroll(rememberScrollState())
+            }
+            Column(Modifier.fillMaxWidth().weight(1f).then(scroll)) {
                 when (tab) {
                     DetailTab.INFO -> PacketInfo(packet)
                     DetailTab.COOKIES -> PacketCookiesTab(cookies, ::copy)
                     DetailTab.WEBSOCKET -> PacketWebSocketTab(packet.webSocketMessages, ::copy)
                     DetailTab.REQUEST, DetailTab.RESPONSE, DetailTab.RAW ->
                         PacketBody(packet, tab, copiedKey, cryptoRules, onSaveBodyBytes, onTools = { tools = it }, onCopy = ::copy)
+                }
+            }
+        }
+        AnimatedVisibility(visible = !expanded) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FilledTonalButton(modifier = Modifier.weight(1f), onClick = {
+                    withCode(CodeLanguage.CURL) { copy("code:CURL", "cURL", it) }
+                }) {
+                    Text(stringResource(if (copiedKey == "code:CURL") R.string.detail_code_copied else R.string.packet_copy_curl))
+                }
+                Button(modifier = Modifier.weight(1f), onClick = { showReplay = true }) {
+                    Text(stringResource(R.string.packet_edit_replay))
                 }
             }
         }
@@ -295,9 +336,11 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
                     Icon(Icons.Outlined.ContentCopy, stringResource(R.string.detail_ws_copy_frame), Modifier.size(18.dp))
                 }
             }
-            if (expanded) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(!hex, { hex = false }, label = { Text(stringResource(R.string.common_text)) })
-                FilterChip(hex, { hex = true }, label = { Text(stringResource(R.string.common_hex)) })
+            if (expanded) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(!hex, { hex = false }, label = { Text(stringResource(R.string.common_text)) })
+                    FilterChip(hex, { hex = true }, label = { Text(stringResource(R.string.common_hex)) })
+                }
             }
             Text(content.ifEmpty { stringResource(R.string.detail_ws_empty_payload) }, fontFamily = Mono, style = MaterialTheme.typography.bodySmall,
                 maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
@@ -426,11 +469,15 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
     val headers = when (tab) { DetailTab.REQUEST -> packet.requestHeaders; DetailTab.RESPONSE -> packet.responseHeaders; else -> "" }
     val fallback = when (tab) { DetailTab.REQUEST -> packet.request; DetailTab.RESPONSE -> packet.response; else -> "" }
     val bytes = remember(body64) { runCatching { Base64.getDecoder().decode(body64) }.getOrNull() }
-    var view by remember { mutableStateOf(if (raw) BodyViewMode.HEX else BodyViewMode.PREVIEW) }
-    var overrideKind by remember { mutableStateOf<BodyKind?>(null) }
+    var view by rememberSaveable { mutableStateOf(if (raw) BodyViewMode.HEX else BodyViewMode.PREVIEW) }
+    var overrideKind by rememberSaveable { mutableStateOf<BodyKind?>(null) }
     var menu by remember { mutableStateOf(false) }
-    var find by remember { mutableStateOf("") }
-    var showFind by remember { mutableStateOf(false) }
+    // Keep pasted payloads out of the saved state without limiting live searches.
+    var find by rememberSaveable(stateSaver = Saver<String, String>(
+        save = { if (it.length <= 4096) it else "" }, restore = { it },
+    )) { mutableStateOf("") }
+    var showFind by rememberSaveable { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
 
@@ -450,7 +497,7 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
             }
         }.value
     }
-    var showDecrypted by remember(packet.id, tab, matchedRule?.id) { mutableStateOf(true) }
+    var showDecrypted by rememberSaveable(packet.id, tab, matchedRule?.id) { mutableStateOf(true) }
     val decrypted = decryptResult?.getOrNull()
     val plaintext = decrypted?.plaintext?.takeIf { showDecrypted }
     val kind = overrideKind ?: prepared?.kind
@@ -479,9 +526,9 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
         }.value
     }
     val rendered = renderedBody?.text
-    var wordWrap by remember { mutableStateOf(false) }
-    var caseSensitive by remember { mutableStateOf(false) }
-    var useRegex by remember { mutableStateOf(false) }
+    var wordWrap by rememberSaveable { mutableStateOf(false) }
+    var caseSensitive by rememberSaveable { mutableStateOf(false) }
+    var useRegex by rememberSaveable { mutableStateOf(false) }
     val pattern = remember(find, caseSensitive, useRegex) {
         if (find.isEmpty()) null else compileSearchRegex(if (useRegex) find else Regex.escape(find), caseSensitive)
     }
@@ -494,7 +541,13 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
         }.value
     }
     var activeMatchIdx by remember(find, useRegex, caseSensitive, rendered) { mutableIntStateOf(0) }
-    var navigated by remember(find, useRegex, caseSensitive, rendered) { mutableStateOf(false) }
+    var navigationRequest by remember(find, useRegex, caseSensitive, rendered) { mutableIntStateOf(0) }
+    fun moveMatch(delta: Int) {
+        if (matches.isEmpty()) return
+        focus.clearFocus()
+        activeMatchIdx = (activeMatchIdx + delta + matches.size) % matches.size
+        navigationRequest++
+    }
     val activeLine = remember(rendered, matches, activeMatchIdx) {
         matches.getOrNull(activeMatchIdx)?.let { match ->
             var line = 1
@@ -503,12 +556,13 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
         }
     }
     val contentClipLabel = stringResource(R.string.detail_content_label)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+    val onlyMetadata = !raw && bytes?.isEmpty() == true && headers.isNotBlank()
+    if (!onlyMetadata && !showFind) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box {
+        Box(Modifier.weight(1f)) {
             val viewLabel = when {
                 plaintext != null -> stringResource(R.string.detail_decrypted)
-                view == BodyViewMode.PREVIEW && prepared != null && kindLabel != null -> stringResource(R.string.detail_preview_kind, kindLabel)
+                view == BodyViewMode.PREVIEW && kindLabel != null -> kindLabel
                 else -> view.displayLabel()
             }
             FilterChip(selected = false, enabled = plaintext == null, onClick = { menu = true },
@@ -518,7 +572,10 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
                 val views = if (raw) listOf(BodyViewMode.HEX, BodyViewMode.BASE64)
                     else listOf(BodyViewMode.PREVIEW, BodyViewMode.TEXT, BodyViewMode.HEX, BodyViewMode.BASE64)
                 views.forEach { mode ->
-                    DropdownMenuItem(text = { Text(mode.displayLabel()) }, onClick = { view = mode; menu = false },
+                    val label = if (mode == BodyViewMode.PREVIEW && kindLabel != null) {
+                        stringResource(R.string.detail_preview_kind, kindLabel)
+                    } else mode.displayLabel()
+                    DropdownMenuItem(text = { Text(label) }, onClick = { view = mode; menu = false },
                         trailingIcon = { if (view == mode) Icon(Icons.Outlined.Check, stringResource(R.string.action_selected), Modifier.requiredSize(18.dp)) })
                 }
                 if (!raw) {
@@ -532,64 +589,96 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
                 }
             }
         }
-        SmallLabel(bytes?.let { formatBytes(it.size.toLong()) } ?: "—", Modifier.padding(horizontal = 4.dp), maxLines = 1)
-        if (onSaveBodyBytes != null && bytes != null && bytes.isNotEmpty()) {
-            IconButton(enabled = raw || prepared != null, onClick = {
-                val mime = prepared?.mime.orEmpty().takeIf { it.isNotBlank() && prepared?.error.isNullOrEmpty() }
-                    ?: when (prepared?.takeIf { it.error.isEmpty() }?.kind) {
-                        BodyKind.JSON -> "application/json"
-                        BodyKind.TEXT -> "text/plain"
-                        else -> "application/octet-stream"
-                    }
-                val ext = when {
-                    mime == "image/jpeg" -> "jpg"
-                    mime.endsWith("+json") -> "json"
-                    else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
-                }
-                onSaveBodyBytes("utap-${packet.id}.$ext", mime, prepared?.bytes ?: bytes)
-            }) { Icon(Icons.Outlined.SaveAlt, stringResource(R.string.detail_save_attachment), Modifier.size(20.dp)) }
-        }
-        IconToggleButton(checked = wordWrap, onCheckedChange = { wordWrap = it }) {
-            Icon(Icons.AutoMirrored.Outlined.WrapText, stringResource(R.string.detail_word_wrap), Modifier.size(20.dp))
-        }
-        IconButton(onClick = { showFind = !showFind; if (!showFind) find = "" }) {
-            Icon(Icons.Outlined.Search, stringResource(R.string.detail_find_body), Modifier.requiredSize(20.dp), tint = if (showFind) colors.primary else colors.onSurfaceVariant)
-        }
-        IconButton(onClick = { rendered?.let(onTools) }, enabled = !rendered.isNullOrBlank()) {
-            Icon(Icons.Outlined.DataObject, stringResource(R.string.detail_open_tools), Modifier.requiredSize(20.dp))
+        SmallLabel(bytes?.let { formatBytes(it.size.toLong()) } ?: "—", maxLines = 1)
+        IconButton(onClick = { showFind = true }) {
+            Icon(Icons.Outlined.Search, stringResource(R.string.detail_find_body))
         }
         IconButton(onClick = { rendered?.let { onCopy("content", contentClipLabel, if (headers.isBlank()) it else "$headers\n\n$it") } }, enabled = rendered != null) {
-            Icon(if (copiedKey == "content") Icons.Outlined.Check else Icons.Outlined.ContentCopy, stringResource(R.string.detail_copy_packet), Modifier.requiredSize(20.dp))
+            Icon(if (copiedKey == "content") Icons.Outlined.Check else Icons.Outlined.ContentCopy, stringResource(R.string.detail_copy_packet))
         }
-    }
-    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (showFind) {
-            OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.detail_find_body)) },
-                isError = pattern?.isFailure == true)
-            pattern?.exceptionOrNull()?.let { Text(stringResource(R.string.common_invalid_regex_msg, it.message.orEmpty()), color = colors.error) }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                FilterChip(caseSensitive, { caseSensitive = !caseSensitive }, label = { Text("Aa") })
-                FilterChip(useRegex, { useRegex = !useRegex }, label = { Text(".*") })
-                SmallLabel(if (matches.isEmpty()) stringResource(R.string.detail_match_zero)
-                    else stringResource(R.string.detail_match_pos, activeMatchIdx + 1, matches.size, activeLine ?: 1))
-                IconButton(enabled = matches.isNotEmpty(), onClick = {
-                    navigated = true
-                    activeMatchIdx = (activeMatchIdx + matches.size - 1) % matches.size
-                }) { Icon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.detail_prev_match)) }
-                IconButton(enabled = matches.isNotEmpty(), onClick = {
-                    navigated = true
-                    activeMatchIdx = (activeMatchIdx + 1) % matches.size
-                }) { Icon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.detail_next_match)) }
+        Box {
+            var more by remember { mutableStateOf(false) }
+            val dismiss = { more = false }
+            IconButton(onClick = { more = true }) {
+                Icon(Icons.Outlined.MoreVert, stringResource(R.string.replay_more_actions))
+            }
+            DropdownMenu(expanded = more, onDismissRequest = dismiss) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.detail_word_wrap)) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.WrapText, null) },
+                    trailingIcon = { Checkbox(checked = wordWrap, onCheckedChange = null) },
+                    onClick = { dismiss(); wordWrap = !wordWrap })
+                ActionMenuItem(stringResource(R.string.detail_open_tools), Icons.Outlined.DataObject, dismiss, !rendered.isNullOrBlank()) {
+                    rendered?.let(onTools)
+                }
+                if (onSaveBodyBytes != null && bytes != null && bytes.isNotEmpty()) {
+                    ActionMenuItem(stringResource(R.string.detail_save_attachment), Icons.Outlined.SaveAlt, dismiss, raw || prepared != null) {
+                        val mime = prepared?.mime.orEmpty().takeIf { it.isNotBlank() && prepared?.error.isNullOrEmpty() }
+                            ?: when (prepared?.takeIf { it.error.isEmpty() }?.kind) {
+                                BodyKind.JSON -> "application/json"
+                                BodyKind.TEXT -> "text/plain"
+                                else -> "application/octet-stream"
+                            }
+                        val ext = when {
+                            mime == "image/jpeg" -> "jpg"
+                            mime.endsWith("+json") -> "json"
+                            else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
+                        }
+                        onSaveBodyBytes("utap-${packet.id}.$ext", mime, prepared?.bytes ?: bytes)
+                    }
+                }
             }
         }
+    }
+    if (showFind) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(stringResource(R.string.detail_find_body)) },
+            trailingIcon = {
+                IconButton(onClick = { focus.clearFocus(); showFind = false; find = "" }) {
+                    Icon(Icons.Outlined.Close, stringResource(R.string.action_close))
+                }
+            },
+            isError = pattern?.isFailure == true)
+        pattern?.exceptionOrNull()?.let { Text(stringResource(R.string.common_invalid_regex_msg, it.message.orEmpty()), color = colors.error) }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilterChip(caseSensitive, { caseSensitive = !caseSensitive }, label = { Text("Aa") })
+            FilterChip(useRegex, { useRegex = !useRegex }, label = { Text(".*") })
+            SmallLabel(if (matches.isEmpty()) stringResource(R.string.detail_match_zero)
+                else stringResource(R.string.detail_match_pos, activeMatchIdx + 1, matches.size, activeLine ?: 1))
+            IconButton(enabled = matches.isNotEmpty(), onClick = { moveMatch(-1) }) {
+                Icon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.detail_prev_match))
+            }
+            IconButton(enabled = matches.isNotEmpty(), onClick = { moveMatch(1) }) {
+                Icon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.detail_next_match))
+            }
+        }
+    }
+    // A short loading frame would clamp the parent scroll offset before new bytes are ready.
+    var lastHeight by rememberSaveable { mutableIntStateOf(0) }
+    val loading = renderedBody == null
+    val stableHeight = Modifier.layout { measurable, constraints ->
+        val body = measurable.measure(constraints)
+        if (!loading) lastHeight = body.height
+        val height = if (loading) lastHeight.coerceIn(body.height, constraints.maxHeight) else body.height
+        layout(body.width, height) { body.placeRelative(0, 0) }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(stableHeight)
+        .padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         PacketNotice(packet)
+        if (tab == DetailTab.REQUEST && '?' in packet.path) {
+            val query = remember(packet.path) { packet.path.substringAfter('?').substringBefore('#') }
+            val count = remember(query) { if (query.isBlank()) 0 else 1 + query.count { it == '&' } }
+            val title = stringResource(R.string.detail_query_params)
+            InspectorSection(title, "$title · $count", onCopy = { onCopy("query", title, query) }, copied = copiedKey == "query", initiallyExpanded = onlyMetadata) {
+                FieldRows(remember(query) { BodyPreview.parameters(query) })
+            }
+        }
         if (headers.isNotBlank()) {
             val fields = remember(headers) { headerRows(headers) }
             val count = remember(fields) { fields.count { it.name.isNotEmpty() } }
             val headerKey = if (tab == DetailTab.REQUEST) "req_headers" else "resp_headers"
             val title = stringResource(if (tab == DetailTab.REQUEST) R.string.detail_req_headers else R.string.detail_resp_headers)
-            InspectorSection(title, "$title · $count", onCopy = { onCopy(headerKey, title, headers) }, copied = copiedKey == headerKey) {
+            InspectorSection(title, "$title · $count", onCopy = { onCopy(headerKey, title, headers) }, copied = copiedKey == headerKey, initiallyExpanded = onlyMetadata) {
                 prepared?.let { body ->
                     val details = listOfNotNull(
                         body.mime.takeIf { it.isNotEmpty() }, body.charset.takeIf { it.isNotEmpty() },
@@ -598,14 +687,6 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
                     if (details.isNotEmpty()) SmallLabel(details, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 }
                 FieldRows(fields)
-            }
-        }
-        if (tab == DetailTab.REQUEST && '?' in packet.path) {
-            val query = remember(packet.path) { packet.path.substringAfter('?').substringBefore('#') }
-            val count = remember(query) { if (query.isBlank()) 0 else 1 + query.count { it == '&' } }
-            val title = stringResource(R.string.detail_query_params)
-            InspectorSection(title, "$title · $count", onCopy = { onCopy("query", title, query) }, copied = copiedKey == "query") {
-                FieldRows(remember(query) { BodyPreview.parameters(query) })
             }
         }
         if (!raw && packet.streamId != null && !(if (tab == DetailTab.REQUEST) packet.requestComplete else packet.responseComplete)) {
@@ -634,10 +715,11 @@ private fun webSocketPayload(msg: WebSocketMessage, hex: Boolean, badBase64Msg: 
             }
         }
         when {
+            onlyMetadata -> Unit
             renderedBody == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             plaintext == null && renderedBody.structured && !wordWrap && !showFind && prepared != null && kind != null ->
                 StructuredBody(prepared, headers, kind, renderedBody.text)
-            else -> CodeBlock(renderedBody.text, matches, activeMatchIdx, wordWrap, navigate = navigated)
+            else -> CodeBlock(renderedBody.text, matches, activeMatchIdx, wordWrap, navigationRequest)
         }
     }
 }
@@ -651,9 +733,10 @@ private fun headerRows(headers: String): List<BodyPreview.Field> = headers.lineS
 }.toList()
 
 @Composable private fun InspectorSection(
-    copyLabel: String, title: String, onCopy: () -> Unit, copied: Boolean, content: @Composable ColumnScope.() -> Unit,
+    copyLabel: String, title: String, onCopy: () -> Unit, copied: Boolean,
+    initiallyExpanded: Boolean, content: @Composable ColumnScope.() -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     val colors = MaterialTheme.colorScheme
     val stateDesc = stringResource(if (expanded) R.string.action_expanded else R.string.action_collapsed)
     Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
@@ -690,7 +773,7 @@ private fun headerRows(headers: String): List<BodyPreview.Field> = headers.lineS
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable private fun CodeBlock(
-    text: String, matches: List<IntRange>, activeMatchIndex: Int, wordWrap: Boolean, navigate: Boolean = false,
+    text: String, matches: List<IntRange>, activeMatchIndex: Int, wordWrap: Boolean, navigationRequest: Int = 0,
 ) {
     val colors = MaterialTheme.colorScheme
     val active = matches.getOrNull(activeMatchIndex)
@@ -702,17 +785,37 @@ private fun headerRows(headers: String): List<BodyPreview.Field> = headers.lineS
             active?.let { addStyle(SpanStyle(background = colors.tertiary, color = colors.onTertiary), it.first, it.last + 1) }
         }
     }
-    val requester = remember { BringIntoViewRequester() }
-    var layout by remember(styled, wordWrap) { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(active, layout, navigate) {
-        if (navigate && active != null) layout?.let { requester.bringIntoView(it.getCursorRect(active.first)) }
+    // Split only on line boundaries so long documents don't need one huge paragraph layout.
+    val starts = remember(text) {
+        buildList {
+            add(0)
+            while (last() + 4096 < text.length) {
+                val newline = text.indexOf('\n', last() + 4096)
+                if (newline < 0) break
+                add(newline + 1)
+            }
+        }
     }
     Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
         SelectionContainer {
             val scrolling = if (wordWrap) Modifier else Modifier.horizontalScroll(rememberScrollState())
-            Text(styled, Modifier.fillMaxWidth().then(scrolling).padding(12.dp).bringIntoViewRequester(requester),
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono, lineHeight = 20.sp),
-                softWrap = wordWrap, onTextLayout = { layout = it })
+            val style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono, lineHeight = 20.sp)
+            Column(Modifier.fillMaxWidth().then(scrolling).padding(12.dp)) {
+                starts.forEachIndexed { index, start ->
+                    val end = starts.getOrNull(index + 1)?.minus(1) ?: text.length
+                    val chunk = remember(styled, start, end) { styled.subSequence(start, end) }
+                    if (active != null && active.first in start..end && navigationRequest > 0) {
+                        val requester = remember { BringIntoViewRequester() }
+                        var layout by remember(chunk, wordWrap) { mutableStateOf<TextLayoutResult?>(null) }
+                        LaunchedEffect(navigationRequest) {
+                            val result = snapshotFlow { layout }.first { it != null } ?: return@LaunchedEffect
+                            requester.bringIntoView(result.getCursorRect(active.first - start))
+                        }
+                        Text(chunk, Modifier.bringIntoViewRequester(requester), style = style,
+                            softWrap = wordWrap, onTextLayout = { layout = it })
+                    } else Text(chunk, style = style, softWrap = wordWrap)
+                }
+            }
         }
     }
 }

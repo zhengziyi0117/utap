@@ -596,18 +596,23 @@ private enum class CaptureMenu(@get:androidx.annotation.StringRes val title: Int
                         } else {
                             CaptureButton(state.status, vm::toggle)
                             Box {
-                                var menu by remember { mutableStateOf<CaptureMenu?>(null) }
-                                val dismiss = { menu = null }
-                                IconButton(onClick = { menu = CaptureMenu.MAIN }) {
+                                var menuExpanded by remember { mutableStateOf(false) }
+                                var menu by remember { mutableStateOf(CaptureMenu.MAIN) }
+                                // Keep the current page composed during DropdownMenu's exit animation.
+                                val dismiss = { menuExpanded = false }
+                                IconButton(onClick = {
+                                    menu = CaptureMenu.MAIN
+                                    menuExpanded = true
+                                }) {
                                     BadgedBox(badge = { if (state.webInspectorRunning) Badge(containerColor = LocalUTapColors.current.success) }) {
                                         Icon(Icons.Outlined.MoreVert, stringResource(CaptureMenu.MAIN.title))
                                     }
                                 }
                                 DropdownMenu(
-                                    expanded = menu != null, onDismissRequest = dismiss,
+                                    expanded = menuExpanded, onDismissRequest = dismiss,
                                     shape = MaterialTheme.shapes.large, containerColor = colors.surfaceContainerLowest,
                                 ) {
-                                    val current = menu ?: return@DropdownMenu
+                                    val current = menu
                                     if (current != CaptureMenu.MAIN) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(current.title), style = MaterialTheme.typography.titleMedium) },
@@ -766,20 +771,14 @@ private enum class CaptureMenu(@get:androidx.annotation.StringRes val title: Int
             }
         }
         if (packet != null && !sideBySideDetail && page == 0) {
-            ModalBottomSheet(
-                onDismissRequest = ::closeDetail,
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = colors.surfaceContainerLow,
-            ) {
-                Box(Modifier.fillMaxWidth().fillMaxHeight(.92f)) {
-                    PacketDetail(
-                        packet, onClose = ::closeDetail, onDomain = onDomain,
-                        isFavorited = isPacketFavorited(packet), onToggleFavorite = { toggleFavorite(packet) },
-                        cryptoRules = state.cryptoRules,
-                        onExportSingleHar = { export(listOf(it), ExportFormat.HAR) },
-                        onSaveBodyBytes = saveBodyBytes,
-                    )
-                }
+            PacketDetailSheet(onDismiss = ::closeDetail) { expanded, dismiss ->
+                PacketDetail(
+                    packet, onClose = dismiss, onDomain = onDomain, expanded = expanded,
+                    isFavorited = isPacketFavorited(packet), onToggleFavorite = { toggleFavorite(packet) },
+                    cryptoRules = state.cryptoRules,
+                    onExportSingleHar = { export(listOf(it), ExportFormat.HAR) },
+                    onSaveBodyBytes = saveBodyBytes,
+                )
             }
         }
     }
