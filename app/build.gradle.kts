@@ -12,8 +12,8 @@ android {
         applicationId = "dev.utap"
         minSdk = 28
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.8.0-preview.2"
+        versionCode = 13
+        versionName = "0.8.0-preview.3"
     }
     signingConfigs {
         create("release") {
@@ -28,7 +28,9 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (!System.getenv("UTAP_KEYSTORE_PATH").isNullOrBlank()) {
                 signingConfigs.getByName("release")
             } else {

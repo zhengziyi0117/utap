@@ -72,7 +72,7 @@ private const val MaxToolInputChars = 262144
     }
 }
 
-private data class ToolTile(val id: String, @get:StringRes val titleRes: Int, val icon: ImageVector, val subtitle: String = "")
+private data class ToolTile(val id: String, @get:StringRes val titleRes: Int, val icon: ImageVector)
 
 private val toolboxGroups = listOf(
     R.string.tools_group_debug to listOf(
@@ -81,7 +81,7 @@ private val toolboxGroups = listOf(
         ToolTile("tasks", R.string.tool_tasks, Icons.Outlined.Repeat),
     ),
     R.string.tools_group_convert to listOf(
-        ToolTile("codec", R.string.tool_codec, Icons.Outlined.DataObject, "JSON / Base64 / Gzip / Brotli / PB"),
+        ToolTile("codec", R.string.tool_codec, Icons.Outlined.DataObject),
         ToolTile("diff", R.string.tool_diff, Icons.AutoMirrored.Outlined.CompareArrows),
     ),
     R.string.tools_group_crypto to listOf(
@@ -124,8 +124,8 @@ private fun ToolboxGrid(wide: Boolean, open: (String) -> Unit) {
                                 }
                                 if (tile.id == "tasks" && running > 0) Badge { Text("$running") }
                             }
-                            Text(stringResource(tile.titleRes), style = MaterialTheme.typography.titleSmall)
-                            if (tile.subtitle.isNotEmpty()) SmallLabel(tile.subtitle)
+                            Text(stringResource(tile.titleRes), style = MaterialTheme.typography.titleSmall,
+                                minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -159,6 +159,7 @@ private fun ToolboxGrid(wide: Boolean, open: (String) -> Unit) {
         AdaptiveColumns(wide, Modifier.weight(1f).fillMaxWidth(), spacing = 12.dp, primary = {
             Surface(color = colors.surfaceContainerLow, shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SmallLabel("JSON / Base64 / Gzip / Brotli / PB")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
                             FilterChip(
